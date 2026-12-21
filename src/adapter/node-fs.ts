@@ -16,7 +16,12 @@ import {
   sanitizeRelPath,
   sanitizeUploadFileName
 } from '../shared/media.ts';
-import { isPrivateLanIpv4 } from '../shared/pairing.ts';
+import {
+  isPrivateLanIpv4,
+  isUsableLanIpv4,
+  isVirtualAdapterName,
+  isWirelessAdapterName
+} from '../shared/pairing.ts';
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -48,30 +53,56 @@ export function getAssetPath(fileName: string): string {
   return path.join(projectRoot, 'assets', fileName);
 }
 
+export function selectLanInterface(
+  ifaces: NodeJS.Dict<os.NetworkInterfaceInfo[]>,
+  preferredAdapter?: string
+): LanInterface | null {
+  const pref = preferredAdapter ? preferredAdapter.trim().toLowerCase() : '';
+  let bestScore = -1;
+  let best: LanInterface | null = null;
+
+  for (const [name, entries] of Object.entries(ifaces)) {
+    if (!entries) continue;
+    const isVirtual = isVirtualAdapterName(name);
+    const isWireless = isWirelessAdapterName(name);
+    const lowerName = name.toLowerCase();
+    const matchesPref = Boolean(pref && (lowerName === pref || lowerName.endsWith(' ' + pref)));
+
+    for (const n of entries) {
+      if (n.family !== 'IPv4' || n.internal || !isUsableLanIpv4(n.address)) continue;
+      let score = 0;
+      if (!isVirtual) score += 100;
+      if (matchesPref) score += isVirtual ? 5 : 40;
+      if (isWireless) score += 20;
+      if (isPrivateLanIpv4(n.address)) score += 10;
+      if (n.address.startsWith('192.168.')) score += 2;
+
+      if (score > bestScore) {
+        bestScore = score;
+        best = { address: n.address, netmask: n.netmask };
+      }
+    }
+  }
+  return best;
+}
+
+export function listPhysicalLanInterfaces(): LanInterface[] {
+  const out: LanInterface[] = [];
+  for (const [name, entries] of Object.entries(os.networkInterfaces())) {
+    if (!entries || isVirtualAdapterName(name)) continue;
+    for (const n of entries) {
+      if (n.family === 'IPv4' && !n.internal && isUsableLanIpv4(n.address)) {
+        out.push({ address: n.address, netmask: n.netmask });
+      }
+    }
+  }
+  return out;
+}
+
 export function wifi(): LanInterface {
   if (process.env.TRANSFER_LOOPBACK === '1') return { address: '127.0.0.1', netmask: '255.0.0.0' };
-  const ifaces = os.networkInterfaces();
-  if (config.adapter) {
-    const listIf = ifaces[config.adapter];
-    const device = listIf?.find(
-      n => n.family === 'IPv4' && !n.internal && isPrivateLanIpv4(n.address)
-    );
-    if (device) {
-      return { address: device.address, netmask: device.netmask };
-    }
-  }
-  const ranked = Object.entries(ifaces).sort(([a], [b]) => {
-    const virtual = /virtual|vmware|vethernet|vbox|vpn|tunnel|tailscale|docker/i;
-    return Number(virtual.test(a)) - Number(virtual.test(b));
-  });
-  for (const [, entries] of ranked) {
-    const fallback = entries?.find(
-      n => n.family === 'IPv4' && !n.internal && isPrivateLanIpv4(n.address)
-    );
-    if (fallback) {
-      return { address: fallback.address, netmask: fallback.netmask };
-    }
-  }
+  const selected = selectLanInterface(os.networkInterfaces(), config.adapter);
+  if (selected) return selected;
   throw new Error('未连接到局域网，请检查 Wi-Fi / 以太网或 config.json 的 adapter');
 }
 

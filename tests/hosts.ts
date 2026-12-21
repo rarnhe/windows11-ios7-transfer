@@ -446,6 +446,11 @@ function testWshEs3Sandbox(sampleDir: string): void {
         assert.equal(moniker, 'winmgmts:\\\\.\\root\\cimv2');
         return {
           ExecQuery: () => [
+            {
+              Description: 'Hyper-V Virtual Ethernet Adapter',
+              IPAddress: wrapSafe(['172.22.224.1']),
+              DefaultIPGateway: wrapSafe(['172.22.224.254'])
+            },
             { IPAddress: wrapSafe(['192.168.56.1']), DefaultIPGateway: null },
             { IPAddress: wrapSafe(['fe80::1', '192.168.1.88']), DefaultIPGateway: wrapSafe(['192.168.1.1']) }
           ]
@@ -504,6 +509,7 @@ function testWshEs3Sandbox(sampleDir: string): void {
     assert.equal(shellExecutedUrl, 'http://127.0.0.1:8787/');
     const config = [...savedFiles.entries()].find(([k]) => k.endsWith('config.txt'))![1];
     assert.equal(Buffer.from(config.content.split('|')[1], 'base64').toString(), sampleDir);
+    assert.equal(config.content.split('|')[3], '192.168.1.88');
     assert(config.bom);
     assert(!code.includes('powershell.exe'));
     assert(code.includes('TcpListener'));

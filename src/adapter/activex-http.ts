@@ -10,7 +10,12 @@ import type {
   ShareRouteHandler,
   ShareServerPort
 } from '../port/http-port.ts';
-import { isPrivateLanIpv4 } from '../shared/pairing.ts';
+import {
+  isPrivateLanIpv4,
+  isUsableLanIpv4,
+  isVirtualAdapterName,
+  isWirelessAdapterName
+} from '../shared/pairing.ts';
 
 declare const __HTTP_SOURCE_HASH__: string;
 
@@ -87,28 +92,35 @@ export function discoverWindowsLanIp(): string {
   if (typeof __wshGetLanIp === 'function') {
     return __wshGetLanIp() || '127.0.0.1';
   }
-  var fallbackIp = '';
+  var bestIp = '';
+  var bestScore = -1;
   try {
     if (typeof GetObject === 'function' && typeof Enumerator !== 'undefined') {
       var wmi = GetObject('winmgmts:\\\\.\\root\\cimv2');
       var rows = wmi.ExecQuery(
-        'SELECT IPAddress, DefaultIPGateway FROM Win32_NetworkAdapterConfiguration WHERE IPEnabled = True'
+        'SELECT Description, IPAddress, DefaultIPGateway FROM Win32_NetworkAdapterConfiguration WHERE IPEnabled = True'
       );
       var e = new Enumerator(rows);
       while (!e.atEnd()) {
-        var row = e.item() as { IPAddress?: unknown; DefaultIPGateway?: unknown };
+        var row = e.item() as { Description?: unknown; IPAddress?: unknown; DefaultIPGateway?: unknown };
         if (row && row.IPAddress !== null && row.IPAddress !== undefined) {
+          var desc = row.Description ? String(row.Description) : '';
+          var isVirtual = isVirtualAdapterName(desc);
+          var isWireless = isWirelessAdapterName(desc);
           var ips = safeArrayToJsArray(row.IPAddress);
           var gateways = safeArrayToJsArray(row.DefaultIPGateway);
           var hasGateway = gateways.length > 0;
           for (var i = 0; i < ips.length; i++) {
             var ip = String(ips[i]);
-            if (/^\d+\.\d+\.\d+\.\d+$/.test(ip) && isPrivateLanIpv4(ip)) {
-              if (hasGateway) {
-                return ip;
-              }
-              if (!fallbackIp) {
-                fallbackIp = ip;
+            if (/^\d+\.\d+\.\d+\.\d+$/.test(ip) && isUsableLanIpv4(ip)) {
+              var score = 0;
+              if (!isVirtual) score += 100;
+              if (hasGateway) score += 40;
+              if (isWireless) score += 20;
+              if (isPrivateLanIpv4(ip)) score += 10;
+              if (score > bestScore) {
+                bestScore = score;
+                bestIp = ip;
               }
             }
           }
@@ -119,7 +131,7 @@ export function discoverWindowsLanIp(): string {
   } catch (err) {
     // Fallback below
   }
-  return fallbackIp || '127.0.0.1';
+  return bestIp || '127.0.0.1';
 }
 
 export function createWshLog(): LogPort {

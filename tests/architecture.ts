@@ -21,9 +21,18 @@ import {
   serializeForInlineScript,
   toJsonEs3
 } from '../src/shared/gallery.ts';
-import { isSameLanSubnet, isValidHostKeyLine, isValidShareUrl } from '../src/shared/pairing.ts';
+import {
+  isPrivateLanIpv4,
+  isSameLanSubnet,
+  isTrustedLanClient,
+  isUsableLanIpv4,
+  isValidHostKeyLine,
+  isValidShareUrl,
+  isVirtualAdapterName
+} from '../src/shared/pairing.ts';
 import { openAlbum } from '../src/core/album.ts';
 import { copyPhotos } from '../src/core/transfer.ts';
+import { selectLanInterface } from '../src/adapter/node-fs.ts';
 import { clientKey, device } from '../src/adapter/node-pairing.ts';
 import { lowerClassicJScript, validateClassicJScript } from '../build.ts';
 import ssh2 from 'ssh2';
@@ -196,6 +205,39 @@ function testPairingAndCore(): void {
   assert.equal(isSameLanSubnet('192.168.2.42', nic), false);
   assert.equal(isValidShareUrl('http://192.168.1.10:8787/'), true);
   assert.equal(isValidShareUrl('ftp://192.168.1.10/'), false);
+
+  assert.equal(isVirtualAdapterName('vEthernet (WSL (Hyper-V firewall))'), true);
+  assert.equal(isVirtualAdapterName('以太网适配器 vEthernet (WSL (Hyper-V firewall))'), true);
+  assert.equal(isVirtualAdapterName('WLAN'), false);
+  assert.equal(isVirtualAdapterName('无线局域网适配器 WLAN'), false);
+  assert.equal(isPrivateLanIpv4('100.64.10.20'), true);
+  assert.equal(isUsableLanIpv4('169.254.1.2'), false);
+  assert.equal(isUsableLanIpv4('127.0.0.1'), false);
+  assert.equal(isUsableLanIpv4('59.66.10.20'), true);
+
+  const makeEntry = (address: string, netmask = '255.255.255.0') => [
+    {
+      address,
+      netmask,
+      family: 'IPv4' as const,
+      mac: '00:00:00:00:00:00',
+      internal: false,
+      cidr: `${address}/24`
+    }
+  ];
+
+  for (const wifiIp of ['192.168.1.105', '100.64.10.20', '59.66.10.20']) {
+    const ifaces = {
+      'vEthernet (WSL (Hyper-V firewall))': makeEntry('172.22.224.1', '255.255.240.0'),
+      WLAN: makeEntry(wifiIp)
+    };
+    assert.equal(selectLanInterface(ifaces, 'WLAN')?.address, wifiIp);
+    assert.equal(selectLanInterface(ifaces, undefined)?.address, wifiIp);
+  }
+
+  assert.equal(isTrustedLanClient('59.66.10.99', { address: '59.66.10.20', netmask: '255.255.255.0' }), true);
+  assert.equal(isTrustedLanClient('::ffff:100.64.10.99', { address: '100.64.10.20', netmask: '255.255.255.0' }), true);
+  assert.equal(isTrustedLanClient('8.8.8.8', { address: '59.66.10.20', netmask: '255.255.255.0' }), false);
 
   let opened = '';
   let reported = '';

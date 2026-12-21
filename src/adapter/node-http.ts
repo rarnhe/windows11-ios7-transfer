@@ -16,8 +16,8 @@ import {
   encodeContentDisposition,
   parseQueryParam
 } from '../shared/media.ts';
-import { isTrustedLanClient } from '../shared/pairing.ts';
-import { config, getAssetPath, image, list, listFolders, uploadTarget, createNodeCatalog, state, wifi } from './node-fs.ts';
+import { isTrustedLanClient, normalizeIpv4 } from '../shared/pairing.ts';
+import { config, getAssetPath, image, list, listFolders, listPhysicalLanInterfaces, uploadTarget, createNodeCatalog, state, wifi } from './node-fs.ts';
 
 const HTML_MIME = 'text/html; charset=utf-8';
 const JSON_MIME = 'application/json; charset=utf-8';
@@ -103,11 +103,12 @@ export function build(
       const localhostHost = `127.0.0.1:${effectivePort}`;
 
       // A second physical adapter may have received the request.
-      const localHost = req.socket.localAddress + ':' + effectivePort;
+      const localIp = normalizeIpv4(req.socket.localAddress);
+      const localHost = localIp + ':' + effectivePort;
       const reqHost = req.headers.host || '';
       if (
         (reqHost !== localHost && reqHost !== effectiveHost && reqHost !== localhostHost && reqHost !== `localhost:${effectivePort}`) ||
-        !isTrustedLanClient(req.socket.remoteAddress, nic)
+        !isTrustedLanClient(req.socket.remoteAddress, nic, listPhysicalLanInterfaces())
       ) {
         return txt(403, res);
       }
@@ -117,7 +118,7 @@ export function build(
       const route = qPos >= 0 ? rawUrl.slice(0, qPos) : rawUrl;
       const queryStr = qPos >= 0 ? rawUrl.slice(qPos + 1) : '';
       if (route === '/api/owner') {
-        if (req.method !== 'GET' || req.socket.remoteAddress !== '127.0.0.1' ||
+        if (req.method !== 'GET' || normalizeIpv4(req.socket.remoteAddress) !== '127.0.0.1' ||
             reqHost !== localhostHost || req.headers.accept !== 'text/event-stream' ||
             (req.headers.origin && req.headers.origin !== 'http://' + localhostHost)) return txt(403, res);
         return watchPage(res);
