@@ -38,8 +38,24 @@ export async function stopDaemon(): Promise<void> {
   throw new Error('Stop not confirmed. Check state/server.log');
 }
 
+function openInBrowser(url: string): void {
+  try {
+    if (process.platform === 'win32') {
+      spawn('cmd.exe', ['/c', 'start', '', url], { detached: true, windowsHide: true, stdio: 'ignore' }).unref();
+    } else if (process.platform === 'darwin') {
+      spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();
+    }
+  } catch {
+    // Ignore browser launch errors in headless environments
+  }
+}
+
 export async function startDaemon(): Promise<void> {
-  if (await isUp()) return;
+  const url = `http://${wifi().address}:${config.port}/`;
+  if (await isUp()) {
+    console.log('Ready:', url);
+    return;
+  }
   if (fs.existsSync(marker)) fs.unlinkSync(marker);
   const fd = fs.openSync(path.join(state, 'server.log'), 'a');
   const child = spawn(process.execPath, [currentFile, 'serve'], {
@@ -53,11 +69,35 @@ export async function startDaemon(): Promise<void> {
   for (let i = 0; i < 25; i++) {
     await wait(240);
     if (await isUp()) {
-      console.log('Ready');
+      console.log('Ready:', url);
+      openInBrowser(url);
       return;
     }
   }
   throw new Error('Start failed. Check state/server.log and WLAN');
+}
+
+export async function serveFolder(folderArg: string, port: number = config.port): Promise<void> {
+  const targetDir = path.resolve(folderArg);
+  if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
+    throw new Error(`目录不存在: ${targetDir}`);
+  }
+  const nic = wifi();
+  const { server, url } = build(nic, port, {
+    rootDir: targetDir,
+    title: path.basename(targetDir) || config.title,
+    canWrite: true
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '0.0.0.0', () => resolve());
+  });
+  const addr = server.address() as { port: number };
+  const activeUrl = `http://${nic.address}:${addr.port}/`;
+  console.log(`Share ready (read/write): ${activeUrl}`);
+  console.log(`Serving folder: ${targetDir} (${list(targetDir).length} files)`);
+  console.log('Press Ctrl+C to stop.');
+  openInBrowser(activeUrl);
 }
 
 export async function runControl(argv: string[] = process.argv.slice(2)): Promise<void> {
@@ -86,6 +126,11 @@ export async function runControl(argv: string[] = process.argv.slice(2)): Promis
       }
     }
     console.log('Prepared', items.length, 'files', wifi().address);
+    return;
+  }
+  if (cmd && cmd !== 'start') {
+    const portArg = argv[1] ? Number(argv[1]) : config.port;
+    await serveFolder(cmd, Number.isFinite(portArg) && portArg > 0 ? portArg : config.port);
     return;
   }
   await startDaemon();

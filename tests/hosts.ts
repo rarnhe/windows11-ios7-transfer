@@ -500,8 +500,8 @@ function testWshEs3Sandbox(sampleDir: string): void {
               launchedWindowStyle = style;
               const match = /-File "([^"]+)"/.exec(cmd);
               if (match) {
-                const workDir = path.dirname(match[1]);
-                savedFiles.set(workDir + '\\ready.txt', { content: '8787', bom: false });
+                const workDir = match[1].replace(/[\\/][^\\/]+$/, '');
+                savedFiles.set(workDir + '\\ready.txt', { content: '8787|192.168.1.88', bom: false });
               }
               return 0;
             }

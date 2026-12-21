@@ -448,6 +448,10 @@ export function stopWshBackgroundShare(port: number): void {
   }
 }
 
+function psQuote(value: string): string {
+  return "'" + String(value || '').replace(/'/g, "''") + "'";
+}
+
 function buildPowerShellHttpScript(
   workDir: string,
   rootDir: string,
@@ -457,11 +461,33 @@ function buildPowerShellHttpScript(
 ): string {
   var lines = [
     '$ErrorActionPreference = "Stop"',
+    '$workDir = ' + psQuote(workDir),
+    '$errFile = Join-Path $workDir "error.txt"',
+    'try {',
     'Add-Type -AssemblyName System.Web',
-    '$workDir = ' + toJsonEs3(workDir),
-    '$rootDir = (Resolve-Path -LiteralPath ' + toJsonEs3(rootDir) + ').Path',
-    '$shareTitle = ' + toJsonEs3(shareTitle),
-    '$lanIp = ' + toJsonEs3(lanIp),
+    '$rootDir = (Resolve-Path -LiteralPath ' + psQuote(rootDir) + ').Path',
+    '$shareTitle = ' + psQuote(shareTitle),
+    '$lanIp = ' + psQuote(lanIp),
+    'if (-not $lanIp -or $lanIp -eq "127.0.0.1") {',
+    '  try {',
+    '    $fallbackIp = ""',
+    '    foreach ($ni in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {',
+    '      if ($ni.OperationalStatus -ne "Up" -or $ni.NetworkInterfaceType -eq "Loopback") { continue }',
+    '      $ipProps = $ni.GetIPProperties()',
+    '      $hasGw = ($ipProps.GatewayAddresses | Where-Object { $_.Address.AddressFamily -eq "InterNetwork" -and $_.Address.ToString() -ne "0.0.0.0" }).Count -gt 0',
+    '      foreach ($ua in $ipProps.UnicastAddresses) {',
+    '        if ($ua.Address.AddressFamily -ne "InterNetwork") { continue }',
+    '        $addr = $ua.Address.ToString()',
+    '        if ($addr -match "^(192\\.168\\.|10\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.)") {',
+    '          if ($hasGw) { $lanIp = $addr; break }',
+    '          if (-not $fallbackIp) { $fallbackIp = $addr }',
+    '        }',
+    '      }',
+    '      if ($lanIp -and $lanIp -ne "127.0.0.1") { break }',
+    '    }',
+    '    if ((-not $lanIp -or $lanIp -eq "127.0.0.1") -and $fallbackIp) { $lanIp = $fallbackIp }',
+    '  } catch {}',
+    '}',
     '$templateFile = Join-Path $workDir "template.html"',
     '$readyFile = Join-Path $workDir "ready.txt"',
     '$templateText = [System.IO.File]::ReadAllText($templateFile, [System.Text.Encoding]::UTF8)',
@@ -478,7 +504,7 @@ function buildPowerShellHttpScript(
     '}',
     'if (-not $listener) { throw "Cannot bind TCP listener" }',
     '$shareUrl = "http://${lanIp}:${boundPort}/"',
-    '[System.IO.File]::WriteAllText($readyFile, [string]$boundPort, [System.Text.Encoding]::ASCII)',
+    '[System.IO.File]::WriteAllText($readyFile, "${boundPort}|${lanIp}", [System.Text.Encoding]::ASCII)',
     '$script:fileMap = @{}',
     'function Get-MimeType([string]$name) {',
     '  $ext = [System.IO.Path]::GetExtension($name).ToLowerInvariant()',
@@ -751,7 +777,11 @@ function buildPowerShellHttpScript(
     '    try { $client.Close() } catch {}',
     '  }',
     '}',
-    '$listener.Stop()'
+    '$listener.Stop()',
+    '} catch {',
+    '  try { [System.IO.File]::WriteAllText($errFile, $_.Exception.ToString(), [System.Text.Encoding]::UTF8) } catch {}',
+    '  throw',
+    '}'
   ];
   return lines.join('\r\n');
 }
@@ -775,6 +805,7 @@ export function startWshBackgroundShare(
   }
 
   var readyFile = workDir + '\\ready.txt';
+  var errFile = workDir + '\\error.txt';
   var ps1File = workDir + '\\server.ps1';
   var templateFile = workDir + '\\template.html';
 
@@ -788,24 +819,43 @@ export function startWshBackgroundShare(
     'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + ps1File + '"';
   shell.Run(cmd, 0, false);
 
-  var boundPort = preferredPort;
+  var boundPort = 0;
+  var activeIp = lanIp;
   var waited = 0;
-  while (waited < 6000) {
+  while (waited < 8000) {
+    if (fso.FileExists(errFile)) {
+      var ef = fso.OpenTextFile(errFile, 1, false);
+      var errMsg = ef.ReadAll();
+      ef.Close();
+      browser.report('LAN HTTP server failed to start:\n' + errMsg);
+      return { url: '', port: 0, count: 0 };
+    }
     if (fso.FileExists(readyFile)) {
       var rf = fso.OpenTextFile(readyFile, 1, false);
-      var txt = rf.ReadAll().replace(/\s+/g, '');
+      var txt = rf.ReadAll().replace(/^\s+|\s+$/g, '');
       rf.Close();
-      var parsed = Number(txt);
-      if (parsed > 0) {
-        boundPort = parsed;
-        break;
+      if (txt) {
+        var parts = txt.split('|');
+        var parsed = Number(parts[0]);
+        if (parsed > 0) {
+          boundPort = parsed;
+          if (parts.length > 1 && parts[1]) {
+            activeIp = parts[1];
+          }
+          break;
+        }
       }
     }
     WScript.Sleep(100);
     waited += 100;
   }
 
-  var finalUrl = 'http://' + lanIp + ':' + String(boundPort) + '/';
+  if (boundPort <= 0) {
+    browser.report('LAN HTTP server did not start within 8 seconds. Check ' + ps1File);
+    return { url: '', port: 0, count: 0 };
+  }
+
+  var finalUrl = 'http://' + activeIp + ':' + String(boundPort) + '/';
   browser.open(finalUrl);
   return { url: finalUrl, port: boundPort, count: items.length };
 }
