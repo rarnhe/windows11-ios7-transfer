@@ -1,0 +1,1334 @@
+#import <Foundation/Foundation.h>
+#import <JavaScriptCore/JavaScriptCore.h>
+#include <notify.h>
+#include <dlfcn.h>
+#include <dirent.h>
+#include <ifaddrs.h>
+#include <arpa/inet.h>
+#include <net/if.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <netinet/in.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
+#include <spawn.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+
+extern char **environ;
+
+#pragma mark - Paths & Logging
+
+static NSString *BaseDir(void) {
+    const char *env = getenv("JSC_TOOLS_DIR");
+    if (env && env[0] != '\0') {
+        return [NSString stringWithUTF8String:env];
+    }
+    return @"/var/mobile/JSCTools";
+}
+
+static NSString *StatePath(void) {
+    return [BaseDir() stringByAppendingPathComponent:@".state"];
+}
+
+static NSString *MainScriptPath(void) {
+    return [BaseDir() stringByAppendingPathComponent:@"main.js"];
+}
+
+static NSString *LogPath(void) {
+    return [BaseDir() stringByAppendingPathComponent:@"daemon.log"];
+}
+
+static void EnsureBaseDir(void) {
+    [[NSFileManager defaultManager] createDirectoryAtPath:BaseDir()
+                              withIntermediateDirectories:YES
+                                               attributes:nil
+                                                    error:nil];
+}
+
+static NSDateFormatter *gLogDateFormatter = nil;
+
+static void AppendLog(NSString *msg) {
+    if (!msg) return;
+    EnsureBaseDir();
+
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        gLogDateFormatter = [[NSDateFormatter alloc] init];
+        [gLogDateFormatter setLocale:[NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"]];
+        [gLogDateFormatter setDateFormat:@"yyyy-MM-dd HH:mm:ss.SSS"];
+    });
+
+    NSString *ts = [gLogDateFormatter stringFromDate:[NSDate date]];
+    NSString *line = [NSString stringWithFormat:@"[%@] %@\n", ts, msg];
+    const char *logPath = [LogPath() UTF8String];
+    if (!logPath) return;
+
+    struct stat st;
+    if (stat(logPath, &st) == 0 && st.st_size > (2 * 1024 * 1024)) {
+        NSString *backup = [LogPath() stringByAppendingString:@".1"];
+        rename(logPath, [backup UTF8String]);
+    }
+
+    int fd = open(logPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd >= 0) {
+        NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
+        const uint8_t *bytes = (const uint8_t *)data.bytes;
+        size_t remaining = data.length;
+        while (remaining > 0) {
+            ssize_t written = write(fd, bytes, remaining);
+            if (written <= 0) break;
+            bytes += written;
+            remaining -= (size_t)written;
+        }
+        close(fd);
+    }
+}
+
+#pragma mark - Persisted State
+
+static uint64_t ReadPersistedState(void) {
+    NSError *err = nil;
+    NSString *raw = [NSString stringWithContentsOfFile:StatePath()
+                                              encoding:NSUTF8StringEncoding
+                                                 error:&err];
+    if (!raw) return 0;
+    NSString *trimmed = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return [trimmed isEqualToString:@"1"] ? 1 : 0;
+}
+
+static void WritePersistedState(uint64_t state) {
+    EnsureBaseDir();
+    NSString *value = (state != 0) ? @"1" : @"0";
+    NSError *err = nil;
+    if (![value writeToFile:StatePath() atomically:YES encoding:NSUTF8StringEncoding error:&err]) {
+        AppendLog([NSString stringWithFormat:@"Failed to persist .state: %@", err.localizedDescription ?: @"unknown"]);
+    }
+}
+
+#pragma mark - IOKit Power Assertion (Dynamic dlopen)
+
+typedef uint32_t JscIOPMAssertionID;
+typedef uint32_t JscIOPMAssertionLevel;
+typedef int32_t JscIOReturn;
+static const JscIOPMAssertionLevel kJscIOPMAssertionLevelOn = 255;
+
+typedef JscIOReturn (*IOPMAssertionCreateWithNameFn)(CFStringRef, JscIOPMAssertionLevel, CFStringRef, JscIOPMAssertionID *);
+typedef JscIOReturn (*IOPMAssertionReleaseFn)(JscIOPMAssertionID);
+
+static JscIOPMAssertionID gAssertionID = 0;
+static IOPMAssertionCreateWithNameFn gCreateAssertionFn = NULL;
+static IOPMAssertionReleaseFn gReleaseAssertionFn = NULL;
+static BOOL gIOKitLoaded = NO;
+
+static void LoadIOKitIfNeeded(void) {
+    if (gIOKitLoaded) return;
+    gIOKitLoaded = YES;
+    void *handle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
+    if (!handle) {
+        handle = dlopen("/System/Library/Frameworks/IOKit.framework/Versions/A/IOKit", RTLD_LAZY);
+    }
+    if (handle) {
+        gCreateAssertionFn = (IOPMAssertionCreateWithNameFn)dlsym(handle, "IOPMAssertionCreateWithName");
+        gReleaseAssertionFn = (IOPMAssertionReleaseFn)dlsym(handle, "IOPMAssertionRelease");
+    }
+}
+
+static void AcquirePowerAssertion(void) {
+    if (gAssertionID != 0) return;
+    LoadIOKitIfNeeded();
+    if (!gCreateAssertionFn) {
+        AppendLog(@"IOKit IOPMAssertionCreateWithName unavailable; continuing without assertion");
+        return;
+    }
+    JscIOPMAssertionID newID = 0;
+    JscIOReturn kr = gCreateAssertionFn(CFSTR("NoIdleSleepAssertion"),
+                                        kJscIOPMAssertionLevelOn,
+                                        CFSTR("com.local.jscdaemon.transfer"),
+                                        &newID);
+    if (kr == 0 && newID != 0) {
+        gAssertionID = newID;
+        AppendLog([NSString stringWithFormat:@"Acquired IOKit NoIdleSleepAssertion (%u)", (unsigned)gAssertionID]);
+    } else {
+        AppendLog([NSString stringWithFormat:@"IOPMAssertionCreateWithName failed (err=%d)", (int)kr]);
+    }
+}
+
+static void ReleasePowerAssertion(void) {
+    if (gAssertionID == 0) return;
+    LoadIOKitIfNeeded();
+    if (gReleaseAssertionFn) {
+        gReleaseAssertionFn(gAssertionID);
+        AppendLog([NSString stringWithFormat:@"Released IOKit NoIdleSleepAssertion (%u)", (unsigned)gAssertionID]);
+    }
+    gAssertionID = 0;
+}
+
+#pragma mark - Network & Browser Helpers
+
+static NSString *GetLanIPAddress(void) {
+    struct ifaddrs *interfaces = NULL;
+    if (getifaddrs(&interfaces) != 0 || !interfaces) {
+        return @"127.0.0.1";
+    }
+
+    NSString *en0Addr = nil;
+    NSString *enAnyAddr = nil;
+    NSString *otherAddr = nil;
+
+    for (struct ifaddrs *ifa = interfaces; ifa != NULL; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) continue;
+        if (!(ifa->ifa_flags & IFF_UP) || (ifa->ifa_flags & IFF_LOOPBACK)) continue;
+
+        char buf[INET_ADDRSTRLEN] = {0};
+        struct sockaddr_in *sin = (struct sockaddr_in *)ifa->ifa_addr;
+        if (!inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf))) continue;
+
+        NSString *addr = [NSString stringWithUTF8String:buf];
+        NSString *name = ifa->ifa_name ? [NSString stringWithUTF8String:ifa->ifa_name] : @"";
+        if ([name isEqualToString:@"en0"]) {
+            en0Addr = addr;
+            break;
+        } else if ([name hasPrefix:@"en"] && !enAnyAddr) {
+            enAnyAddr = addr;
+        } else if (!otherAddr) {
+            otherAddr = addr;
+        }
+    }
+
+    freeifaddrs(interfaces);
+    return en0Addr ?: (enAnyAddr ?: (otherAddr ?: @"127.0.0.1"));
+}
+
+static BOOL OpenURLInSafari(NSString *urlString) {
+    if (!urlString || urlString.length == 0) return NO;
+    NSURL *url = [NSURL URLWithString:urlString];
+    if (!url || !url.scheme) return NO;
+
+    NSString *scheme = [url.scheme lowercaseString];
+    if (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"]) {
+        return NO;
+    }
+
+    dlopen("/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY);
+    Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
+    SEL defaultSel = NSSelectorFromString(@"defaultWorkspace");
+    SEL openSel = NSSelectorFromString(@"openURL:");
+
+    if (workspaceClass && [workspaceClass respondsToSelector:defaultSel]) {
+        IMP defaultImp = [workspaceClass methodForSelector:defaultSel];
+        id (*getDefault)(id, SEL) = (id (*)(id, SEL))defaultImp;
+        id workspace = getDefault(workspaceClass, defaultSel);
+        if (workspace && [workspace respondsToSelector:openSel]) {
+            IMP openImp = [workspace methodForSelector:openSel];
+            BOOL (*openFn)(id, SEL, NSURL *) = (BOOL (*)(id, SEL, NSURL *))openImp;
+            if (openFn(workspace, openSel, url)) {
+                return YES;
+            }
+        }
+    }
+
+    const char *uiopenPath = "/usr/bin/uiopen";
+    if (access(uiopenPath, X_OK) == 0) {
+        pid_t pid = 0;
+        const char *urlCStr = [urlString UTF8String];
+        char *argv[] = {(char *)uiopenPath, (char *)urlCStr, NULL};
+        if (posix_spawn(&pid, uiopenPath, NULL, NULL, argv, environ) == 0) {
+            return YES;
+        }
+    }
+
+    return NO;
+}
+
+#pragma mark - HTTP Connection & Server
+
+@class TransferDaemon;
+
+@interface HTTPConnection : NSObject
+@property (nonatomic, weak) TransferDaemon *daemon;
+@property (nonatomic, assign) int clientFD;
+@property (nonatomic, copy) NSString *remoteAddress;
+@property (nonatomic, strong) dispatch_source_t readSource;
+@property (nonatomic, strong) dispatch_source_t writeSource;
+@property (nonatomic, assign) int activeSources;
+@property (nonatomic, strong) NSMutableData *rxBuffer;
+@property (nonatomic, assign) BOOL headersParsed;
+@property (nonatomic, assign) NSUInteger headerEndOffset;
+@property (nonatomic, copy) NSString *method;
+@property (nonatomic, copy) NSString *rawUrl;
+@property (nonatomic, copy) NSString *path;
+@property (nonatomic, copy) NSString *query;
+@property (nonatomic, strong) NSDictionary *headers;
+@property (nonatomic, assign) long long contentLength;
+@property (nonatomic, assign) BOOL requestHandled;
+
+@property (nonatomic, strong) NSData *txHeaderData;
+@property (nonatomic, assign) NSUInteger txHeaderOffset;
+@property (nonatomic, strong) NSData *txBodyData;
+@property (nonatomic, assign) NSUInteger txBodyOffset;
+@property (nonatomic, assign) int fileFD;
+@property (nonatomic, assign) off_t fileRemaining;
+@property (nonatomic, strong) NSMutableData *fileChunkData;
+@property (nonatomic, assign) size_t fileChunkOffset;
+@property (nonatomic, assign) size_t fileChunkLen;
+@property (nonatomic, assign) BOOL closed;
+- (void)closeConnection;
+@end
+
+@interface TransferDaemon : NSObject
+@property (nonatomic, assign) dispatch_queue_t queue;
+@property (nonatomic, assign) int notifyToken;
+@property (nonatomic, assign) BOOL running;
+@property (nonatomic, assign) BOOL isUserToggle;
+@property (nonatomic, strong) JSContext *context;
+@property (nonatomic, strong) NSMutableDictionary *timers;
+@property (nonatomic, assign) uint64_t nextTimerId;
+
+@property (nonatomic, assign) int listenFD;
+@property (nonatomic, strong) dispatch_source_t listenSource;
+@property (nonatomic, strong) JSValue *httpHandler;
+@property (nonatomic, strong) NSMutableSet *activeConnections;
+
+- (instancetype)initWithQueue:(dispatch_queue_t)queue;
+- (void)startWithUserToggle:(BOOL)isUserToggle;
+- (void)stop;
+- (void)stopHttpServer;
+@end
+
+@implementation HTTPConnection
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _clientFD = -1;
+        _fileFD = -1;
+        _rxBuffer = [[NSMutableData alloc] init];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    if (_fileFD >= 0) {
+        close(_fileFD);
+        _fileFD = -1;
+    }
+    if (_clientFD >= 0) {
+        close(_clientFD);
+        _clientFD = -1;
+    }
+}
+
+- (void)closeConnection {
+    if (self.closed) return;
+    self.closed = YES;
+
+    if (self.fileFD >= 0) {
+        close(self.fileFD);
+        self.fileFD = -1;
+    }
+    if (self.readSource) {
+        dispatch_source_cancel(self.readSource);
+        self.readSource = nil;
+    }
+    if (self.writeSource) {
+        dispatch_source_cancel(self.writeSource);
+        self.writeSource = nil;
+    }
+    if (self.activeSources <= 0 && self.clientFD >= 0) {
+        close(self.clientFD);
+        self.clientFD = -1;
+    }
+    [self.daemon.activeConnections removeObject:self];
+}
+
+@end
+
+static NSString *ReasonPhraseForStatus(int status) {
+    switch (status) {
+        case 200: return @"OK";
+        case 201: return @"Created";
+        case 204: return @"No Content";
+        case 206: return @"Partial Content";
+        case 301: return @"Moved Permanently";
+        case 302: return @"Found";
+        case 303: return @"See Other";
+        case 304: return @"Not Modified";
+        case 400: return @"Bad Request";
+        case 401: return @"Unauthorized";
+        case 403: return @"Forbidden";
+        case 404: return @"Not Found";
+        case 405: return @"Method Not Allowed";
+        case 413: return @"Payload Too Large";
+        case 416: return @"Range Not Satisfiable";
+        case 429: return @"Too Many Requests";
+        case 500: return @"Internal Server Error";
+        default: return (status >= 400) ? @"Error" : @"OK";
+    }
+}
+
+static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outStart, off_t *outEnd, BOOL *outUnsatisfiable) {
+    *outUnsatisfiable = NO;
+    if (!rangeHeader || rangeHeader.length == 0) return NO;
+    NSString *trimmed = [rangeHeader stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([[trimmed lowercaseString] hasPrefix:@"bytes="] == NO) return NO;
+
+    NSString *spec = [[trimmed substringFromIndex:6] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    if ([spec rangeOfString:@","].location != NSNotFound) return NO;
+
+    NSRange dash = [spec rangeOfString:@"-"];
+    if (dash.location == NSNotFound) return NO;
+
+    if (totalSize <= 0) {
+        *outUnsatisfiable = YES;
+        return YES;
+    }
+
+    NSString *left = [[spec substringToIndex:dash.location] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    NSString *right = [[spec substringFromIndex:dash.location + 1] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+
+    if (left.length == 0 && right.length == 0) return NO;
+
+    if (left.length == 0) {
+        char *endPtr = NULL;
+        long long suffix = strtoll([right UTF8String], &endPtr, 10);
+        if (!endPtr || *endPtr != '\0' || suffix <= 0) {
+            *outUnsatisfiable = YES;
+            return YES;
+        }
+        off_t start = (suffix >= totalSize) ? 0 : (totalSize - (off_t)suffix);
+        *outStart = start;
+        *outEnd = totalSize - 1;
+        return YES;
+    }
+
+    char *startEndPtr = NULL;
+    long long startVal = strtoll([left UTF8String], &startEndPtr, 10);
+    if (!startEndPtr || *startEndPtr != '\0' || startVal < 0) {
+        *outUnsatisfiable = YES;
+        return YES;
+    }
+    if ((off_t)startVal >= totalSize) {
+        *outUnsatisfiable = YES;
+        return YES;
+    }
+
+    off_t endVal = totalSize - 1;
+    if (right.length > 0) {
+        char *endPtr = NULL;
+        long long parsedEnd = strtoll([right UTF8String], &endPtr, 10);
+        if (!endPtr || *endPtr != '\0' || parsedEnd < startVal) {
+            *outUnsatisfiable = YES;
+            return YES;
+        }
+        if ((off_t)parsedEnd < endVal) {
+            endVal = (off_t)parsedEnd;
+        }
+    }
+
+    *outStart = (off_t)startVal;
+    *outEnd = endVal;
+    return YES;
+}
+
+@implementation TransferDaemon
+
+- (instancetype)initWithQueue:(dispatch_queue_t)queue {
+    self = [super init];
+    if (self) {
+        _queue = queue;
+        _timers = [[NSMutableDictionary alloc] init];
+        _nextTimerId = 1;
+        _listenFD = -1;
+        _activeConnections = [[NSMutableSet alloc] init];
+    }
+    return self;
+}
+
+- (void)cancelAllTimers {
+    for (NSDictionary *entry in [self.timers allValues]) {
+        dispatch_source_t src = entry[@"source"];
+        if (src) {
+            dispatch_source_cancel(src);
+        }
+    }
+    [self.timers removeAllObjects];
+}
+
+- (void)stopHttpServer {
+    if (self.listenSource) {
+        dispatch_source_cancel(self.listenSource);
+        self.listenSource = nil;
+    } else if (self.listenFD >= 0) {
+        close(self.listenFD);
+        self.listenFD = -1;
+    }
+
+    NSArray *conns = [self.activeConnections allObjects];
+    for (HTTPConnection *conn in conns) {
+        [conn closeConnection];
+    }
+    [self.activeConnections removeAllObjects];
+    self.httpHandler = nil;
+}
+
+- (void)beginWriteForConnection:(HTTPConnection *)conn {
+    if (conn.closed || conn.clientFD < 0) {
+        [conn closeConnection];
+        return;
+    }
+
+    int fd = conn.clientFD;
+    dispatch_source_t wsrc = dispatch_source_create(DISPATCH_SOURCE_TYPE_WRITE, (uintptr_t)fd, 0, self.queue);
+    if (!wsrc) {
+        [conn closeConnection];
+        return;
+    }
+
+    conn.writeSource = wsrc;
+    conn.activeSources++;
+    if (conn.readSource) {
+        dispatch_source_cancel(conn.readSource);
+        conn.readSource = nil;
+    }
+
+    __weak HTTPConnection *weakConn = conn;
+    dispatch_source_set_cancel_handler(wsrc, ^{
+        HTTPConnection *c = weakConn;
+        if (!c) return;
+        c.activeSources--;
+        if (c.activeSources <= 0 && c.clientFD >= 0) {
+            close(c.clientFD);
+            c.clientFD = -1;
+        }
+    });
+
+    dispatch_source_set_event_handler(wsrc, ^{
+        HTTPConnection *c = weakConn;
+        if (!c || c.closed || c.clientFD < 0) return;
+
+        for (int spin = 0; spin < 16; spin++) {
+            if (c.txHeaderOffset < c.txHeaderData.length) {
+                const uint8_t *bytes = (const uint8_t *)c.txHeaderData.bytes + c.txHeaderOffset;
+                size_t rem = c.txHeaderData.length - c.txHeaderOffset;
+                ssize_t n = write(c.clientFD, bytes, rem);
+                if (n > 0) {
+                    c.txHeaderOffset += (NSUInteger)n;
+                    continue;
+                }
+                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
+                [c closeConnection];
+                return;
+            }
+
+            if (c.txBodyData && c.txBodyOffset < c.txBodyData.length) {
+                const uint8_t *bytes = (const uint8_t *)c.txBodyData.bytes + c.txBodyOffset;
+                size_t rem = c.txBodyData.length - c.txBodyOffset;
+                ssize_t n = write(c.clientFD, bytes, rem);
+                if (n > 0) {
+                    c.txBodyOffset += (NSUInteger)n;
+                    continue;
+                }
+                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
+                [c closeConnection];
+                return;
+            }
+
+            if (c.fileFD >= 0) {
+                if (c.fileChunkOffset >= c.fileChunkLen && c.fileRemaining > 0) {
+                    if (!c.fileChunkData) {
+                        c.fileChunkData = [NSMutableData dataWithLength:65536];
+                    }
+                    size_t toRead = (c.fileRemaining > 65536) ? 65536 : (size_t)c.fileRemaining;
+                    ssize_t r = read(c.fileFD, c.fileChunkData.mutableBytes, toRead);
+                    if (r <= 0) {
+                        [c closeConnection];
+                        return;
+                    }
+                    c.fileChunkOffset = 0;
+                    c.fileChunkLen = (size_t)r;
+                    c.fileRemaining -= r;
+                }
+                if (c.fileChunkOffset < c.fileChunkLen) {
+                    const uint8_t *bytes = (const uint8_t *)c.fileChunkData.bytes + c.fileChunkOffset;
+                    size_t rem = c.fileChunkLen - c.fileChunkOffset;
+                    ssize_t n = write(c.clientFD, bytes, rem);
+                    if (n > 0) {
+                        c.fileChunkOffset += (size_t)n;
+                        continue;
+                    }
+                    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
+                    [c closeConnection];
+                    return;
+                }
+            }
+
+            [c closeConnection];
+            return;
+        }
+    });
+
+    dispatch_resume(wsrc);
+}
+
+- (void)sendSimpleResponse:(HTTPConnection *)conn status:(int)status body:(NSString *)text extraHeaders:(NSDictionary *)extra {
+    NSData *bodyData = text ? [text dataUsingEncoding:NSUTF8StringEncoding] : [NSData data];
+    NSMutableString *hdr = [NSMutableString stringWithFormat:
+        @"HTTP/1.1 %d %@\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %lu\r\nConnection: close\r\n",
+        status, ReasonPhraseForStatus(status), (unsigned long)bodyData.length];
+    for (NSString *k in extra) {
+        [hdr appendFormat:@"%@: %@\r\n", k, extra[k]];
+    }
+    [hdr appendString:@"\r\n"];
+    conn.txHeaderData = [hdr dataUsingEncoding:NSUTF8StringEncoding];
+    conn.txHeaderOffset = 0;
+    conn.txBodyData = [conn.method isEqualToString:@"HEAD"] ? nil : bodyData;
+    conn.txBodyOffset = 0;
+    [self beginWriteForConnection:conn];
+}
+
+- (void)dispatchHTTPRequest:(HTTPConnection *)conn {
+    if (conn.closed) return;
+    if (!self.running || !self.httpHandler || self.httpHandler.isUndefined || self.httpHandler.isNull) {
+        [self sendSimpleResponse:conn status:503 body:@"Service Unavailable" extraHeaders:nil];
+        return;
+    }
+
+    NSUInteger bodyStart = conn.headerEndOffset + 4;
+    NSData *bodyData = nil;
+    if (conn.contentLength > 0 && conn.rxBuffer.length >= bodyStart + (NSUInteger)conn.contentLength) {
+        bodyData = [conn.rxBuffer subdataWithRange:NSMakeRange(bodyStart, (NSUInteger)conn.contentLength)];
+    } else {
+        bodyData = [NSData data];
+    }
+
+    NSString *bodyText = @"";
+    if (bodyData.length > 0) {
+        bodyText = [[NSString alloc] initWithData:bodyData encoding:NSUTF8StringEncoding] ?: @"";
+    }
+    NSString *bodyBase64 = (bodyData.length > 0) ? [bodyData base64EncodedStringWithOptions:0] : @"";
+
+    NSDictionary *reqDict = @{
+        @"method": conn.method ?: @"GET",
+        @"url": conn.rawUrl ?: @"/",
+        @"path": conn.path ?: @"/",
+        @"query": conn.query ?: @"",
+        @"headers": conn.headers ?: @{},
+        @"bodyText": bodyText,
+        @"bodyBase64": bodyBase64,
+        @"remoteAddress": conn.remoteAddress ?: @""
+    };
+
+    JSValue *respVal = [self.httpHandler callWithArguments:@[reqDict]];
+    if (!respVal || respVal.isUndefined || respVal.isNull || !respVal.isObject) {
+        [self sendSimpleResponse:conn status:500 body:@"Invalid handler response" extraHeaders:nil];
+        return;
+    }
+
+    JSValue *statusVal = respVal[@"status"];
+    int status = (statusVal && !statusVal.isUndefined && !statusVal.isNull) ? [statusVal toInt32] : 200;
+    if (status <= 0) status = 200;
+
+    NSMutableArray *headerOrder = [[NSMutableArray alloc] init];
+    NSMutableDictionary *headerMap = [[NSMutableDictionary alloc] init];
+
+    JSValue *headersVal = respVal[@"headers"];
+    if (headersVal && !headersVal.isUndefined && !headersVal.isNull && headersVal.isObject) {
+        NSDictionary *rawHeaders = [headersVal toDictionary];
+        for (id keyObj in rawHeaders) {
+            NSString *k = [keyObj description];
+            NSString *lk = [k lowercaseString];
+            NSString *v = [rawHeaders[keyObj] description];
+            if ([lk isEqualToString:@"connection"] || [lk isEqualToString:@"transfer-encoding"]) {
+                continue;
+            }
+            if (!headerMap[lk]) {
+                [headerOrder addObject:lk];
+            }
+            headerMap[lk] = @{@"name": k, @"value": v};
+        }
+    }
+
+    void (^setHeaderIfMissing)(NSString *, NSString *) = ^(NSString *name, NSString *value) {
+        NSString *lk = [name lowercaseString];
+        if (!headerMap[lk]) {
+            [headerOrder addObject:lk];
+            headerMap[lk] = @{@"name": name, @"value": value};
+        }
+    };
+    void (^setHeaderForce)(NSString *, NSString *) = ^(NSString *name, NSString *value) {
+        NSString *lk = [name lowercaseString];
+        if (!headerMap[lk]) {
+            [headerOrder addObject:lk];
+        }
+        headerMap[lk] = @{@"name": name, @"value": value};
+    };
+
+    JSValue *filePathVal = respVal[@"filePath"];
+    NSString *filePath = (filePathVal && !filePathVal.isUndefined && !filePathVal.isNull) ? [filePathVal toString] : nil;
+
+    if (filePath && filePath.length > 0) {
+        struct stat st;
+        int ffd = open([filePath UTF8String], O_RDONLY);
+        if (ffd < 0 || fstat(ffd, &st) != 0 || !S_ISREG(st.st_mode)) {
+            if (ffd >= 0) close(ffd);
+            [self sendSimpleResponse:conn status:404 body:@"File Not Found" extraHeaders:nil];
+            return;
+        }
+
+        off_t totalSize = st.st_size;
+        off_t startOffset = 0;
+        off_t endOffset = (totalSize > 0) ? (totalSize - 1) : -1;
+        BOOL unsatisfiable = NO;
+        BOOL hasRange = ParseByteRange(conn.headers[@"range"], totalSize, &startOffset, &endOffset, &unsatisfiable);
+
+        if (hasRange && unsatisfiable) {
+            close(ffd);
+            [self sendSimpleResponse:conn
+                              status:416
+                                body:@"Range Not Satisfiable"
+                        extraHeaders:@{@"Content-Range": [NSString stringWithFormat:@"bytes */%lld", (long long)totalSize]}];
+            return;
+        }
+
+        if (hasRange) {
+            status = 206;
+            setHeaderForce(@"Content-Range", [NSString stringWithFormat:@"bytes %lld-%lld/%lld",
+                                              (long long)startOffset, (long long)endOffset, (long long)totalSize]);
+        }
+
+        off_t contentLength = (totalSize > 0) ? (endOffset - startOffset + 1) : 0;
+        if (startOffset > 0) {
+            if (lseek(ffd, startOffset, SEEK_SET) < 0) {
+                close(ffd);
+                [self sendSimpleResponse:conn status:500 body:@"Seek failed" extraHeaders:nil];
+                return;
+            }
+        }
+
+        setHeaderIfMissing(@"Content-Type", @"application/octet-stream");
+        setHeaderIfMissing(@"Accept-Ranges", @"bytes");
+        setHeaderForce(@"Content-Length", [NSString stringWithFormat:@"%lld", (long long)contentLength]);
+        setHeaderForce(@"Connection", @"close");
+
+        NSMutableString *hdr = [NSMutableString stringWithFormat:@"HTTP/1.1 %d %@\r\n", status, ReasonPhraseForStatus(status)];
+        for (NSString *lk in headerOrder) {
+            NSDictionary *pair = headerMap[lk];
+            [hdr appendFormat:@"%@: %@\r\n", pair[@"name"], pair[@"value"]];
+        }
+        [hdr appendString:@"\r\n"];
+        conn.txHeaderData = [hdr dataUsingEncoding:NSUTF8StringEncoding];
+        conn.txHeaderOffset = 0;
+
+        if ([conn.method isEqualToString:@"HEAD"] || contentLength == 0) {
+            close(ffd);
+            conn.fileFD = -1;
+            conn.fileRemaining = 0;
+        } else {
+            conn.fileFD = ffd;
+            conn.fileRemaining = contentLength;
+        }
+        [self beginWriteForConnection:conn];
+        return;
+    }
+
+    NSData *respBody = [NSData data];
+    JSValue *b64Val = respVal[@"bodyBase64"];
+    JSValue *textVal = respVal[@"bodyText"];
+
+    if (b64Val && !b64Val.isUndefined && !b64Val.isNull) {
+        NSString *b64Str = [b64Val toString];
+        if (b64Str.length > 0) {
+            respBody = [[NSData alloc] initWithBase64EncodedString:b64Str
+                                                           options:NSDataBase64DecodingIgnoreUnknownCharacters] ?: [NSData data];
+        }
+    } else if (textVal && !textVal.isUndefined && !textVal.isNull) {
+        NSString *textStr = [textVal toString];
+        respBody = [textStr dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data];
+    }
+
+    setHeaderIfMissing(@"Content-Type", @"text/plain; charset=utf-8");
+    setHeaderForce(@"Content-Length", [NSString stringWithFormat:@"%lu", (unsigned long)respBody.length]);
+    setHeaderForce(@"Connection", @"close");
+
+    NSMutableString *hdr = [NSMutableString stringWithFormat:@"HTTP/1.1 %d %@\r\n", status, ReasonPhraseForStatus(status)];
+    for (NSString *lk in headerOrder) {
+        NSDictionary *pair = headerMap[lk];
+        [hdr appendFormat:@"%@: %@\r\n", pair[@"name"], pair[@"value"]];
+    }
+    [hdr appendString:@"\r\n"];
+
+    conn.txHeaderData = [hdr dataUsingEncoding:NSUTF8StringEncoding];
+    conn.txHeaderOffset = 0;
+    conn.txBodyData = [conn.method isEqualToString:@"HEAD"] ? nil : respBody;
+    conn.txBodyOffset = 0;
+    [self beginWriteForConnection:conn];
+}
+
+- (void)handleReadableConnection:(HTTPConnection *)conn {
+    if (conn.closed || conn.requestHandled || conn.clientFD < 0) return;
+
+    uint8_t buf[16384];
+    ssize_t n = read(conn.clientFD, buf, sizeof(buf));
+    if (n > 0) {
+        [conn.rxBuffer appendBytes:buf length:(NSUInteger)n];
+    } else if (n == 0) {
+        [conn closeConnection];
+        return;
+    } else {
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return;
+        [conn closeConnection];
+        return;
+    }
+
+    if (!conn.headersParsed) {
+        if (conn.rxBuffer.length > 65536) {
+            conn.requestHandled = YES;
+            [self sendSimpleResponse:conn status:400 body:@"Headers too large" extraHeaders:nil];
+            return;
+        }
+        NSData *sep = [NSData dataWithBytes:"\r\n\r\n" length:4];
+        NSRange found = [conn.rxBuffer rangeOfData:sep options:0 range:NSMakeRange(0, conn.rxBuffer.length)];
+        if (found.location == NSNotFound) {
+            return;
+        }
+
+        conn.headersParsed = YES;
+        conn.headerEndOffset = found.location;
+
+        NSData *hdrData = [conn.rxBuffer subdataWithRange:NSMakeRange(0, found.location)];
+        NSString *hdrStr = [[NSString alloc] initWithData:hdrData encoding:NSISOLatin1StringEncoding] ?: @"";
+        NSArray *lines = [hdrStr componentsSeparatedByString:@"\r\n"];
+        if (lines.count == 0) {
+            conn.requestHandled = YES;
+            [self sendSimpleResponse:conn status:400 body:@"Bad Request" extraHeaders:nil];
+            return;
+        }
+
+        NSArray *reqLine = [lines[0] componentsSeparatedByString:@" "];
+        if (reqLine.count < 2) {
+            conn.requestHandled = YES;
+            [self sendSimpleResponse:conn status:400 body:@"Bad Request" extraHeaders:nil];
+            return;
+        }
+
+        conn.method = [reqLine[0] uppercaseString];
+        conn.rawUrl = reqLine[1];
+        NSRange qMark = [conn.rawUrl rangeOfString:@"?"];
+        if (qMark.location == NSNotFound) {
+            conn.path = conn.rawUrl;
+            conn.query = @"";
+        } else {
+            conn.path = [conn.rawUrl substringToIndex:qMark.location];
+            conn.query = [conn.rawUrl substringFromIndex:qMark.location + 1];
+        }
+
+        NSMutableDictionary *parsedHeaders = [[NSMutableDictionary alloc] init];
+        for (NSUInteger i = 1; i < lines.count; i++) {
+            NSString *line = lines[i];
+            NSRange colon = [line rangeOfString:@":"];
+            if (colon.location == NSNotFound) continue;
+            NSString *k = [[line substringToIndex:colon.location] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]].lowercaseString;
+            NSString *v = [[line substringFromIndex:colon.location + 1] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            if (k.length > 0) {
+                parsedHeaders[k] = v;
+            }
+        }
+        conn.headers = parsedHeaders;
+
+        NSString *clStr = parsedHeaders[@"content-length"];
+        long long cl = clStr ? strtoll([clStr UTF8String], NULL, 10) : 0;
+        if (cl < 0 || cl > (16LL * 1024LL * 1024LL)) {
+            conn.requestHandled = YES;
+            [self sendSimpleResponse:conn status:413 body:@"Payload Too Large" extraHeaders:nil];
+            return;
+        }
+        conn.contentLength = cl;
+    }
+
+    NSUInteger needed = conn.headerEndOffset + 4 + (NSUInteger)conn.contentLength;
+    if (conn.rxBuffer.length >= needed) {
+        conn.requestHandled = YES;
+        [self dispatchHTTPRequest:conn];
+        if (conn.readSource) {
+            dispatch_source_cancel(conn.readSource);
+            conn.readSource = nil;
+        }
+    }
+}
+
+- (void)acceptConnections {
+    while (self.listenFD >= 0) {
+        struct sockaddr_in addr;
+        socklen_t addrLen = sizeof(addr);
+        int clientFD = accept(self.listenFD, (struct sockaddr *)&addr, &addrLen);
+        if (clientFD < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+            break;
+        }
+
+        int flags = fcntl(clientFD, F_GETFL, 0);
+        if (flags >= 0) {
+            fcntl(clientFD, F_SETFL, flags | O_NONBLOCK);
+        }
+        int one = 1;
+        setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+
+        char ipBuf[INET_ADDRSTRLEN] = {0};
+        inet_ntop(AF_INET, &addr.sin_addr, ipBuf, sizeof(ipBuf));
+
+        HTTPConnection *conn = [[HTTPConnection alloc] init];
+        conn.daemon = self;
+        conn.clientFD = clientFD;
+        conn.remoteAddress = [NSString stringWithUTF8String:ipBuf];
+
+        dispatch_source_t rsrc = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)clientFD, 0, self.queue);
+        if (!rsrc) {
+            close(clientFD);
+            continue;
+        }
+        conn.readSource = rsrc;
+        conn.activeSources = 1;
+        [self.activeConnections addObject:conn];
+
+        __weak TransferDaemon *weakSelf = self;
+        __weak HTTPConnection *weakConn = conn;
+        dispatch_source_set_cancel_handler(rsrc, ^{
+            HTTPConnection *c = weakConn;
+            if (!c) return;
+            c.activeSources--;
+            if (c.activeSources <= 0 && c.clientFD >= 0) {
+                close(c.clientFD);
+                c.clientFD = -1;
+            }
+        });
+        dispatch_source_set_event_handler(rsrc, ^{
+            HTTPConnection *c = weakConn;
+            if (c) [weakSelf handleReadableConnection:c];
+        });
+        dispatch_resume(rsrc);
+    }
+}
+
+- (int)startHttpServerOnPort:(int)port handler:(JSValue *)handler {
+    [self stopHttpServer];
+    if (!handler || handler.isUndefined || handler.isNull) {
+        return 0;
+    }
+
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        AppendLog([NSString stringWithFormat:@"socket() failed: %s", strerror(errno)]);
+        return 0;
+    }
+
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) {
+        fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    }
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons((uint16_t)port);
+
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        AppendLog([NSString stringWithFormat:@"bind(%d) failed: %s", port, strerror(errno)]);
+        close(fd);
+        return 0;
+    }
+
+    if (listen(fd, 64) != 0) {
+        AppendLog([NSString stringWithFormat:@"listen(%d) failed: %s", port, strerror(errno)]);
+        close(fd);
+        return 0;
+    }
+
+    struct sockaddr_in boundAddr;
+    socklen_t boundLen = sizeof(boundAddr);
+    int boundPort = port;
+    if (getsockname(fd, (struct sockaddr *)&boundAddr, &boundLen) == 0) {
+        boundPort = (int)ntohs(boundAddr.sin_port);
+    }
+
+    dispatch_source_t lsrc = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, self.queue);
+    if (!lsrc) {
+        close(fd);
+        return 0;
+    }
+
+    self.listenFD = fd;
+    self.listenSource = lsrc;
+    self.httpHandler = handler;
+
+    __weak TransferDaemon *weakSelf = self;
+    dispatch_source_set_cancel_handler(lsrc, ^{
+        TransferDaemon *strong = weakSelf;
+        if (strong && strong.listenFD >= 0) {
+            close(strong.listenFD);
+            strong.listenFD = -1;
+        }
+    });
+    dispatch_source_set_event_handler(lsrc, ^{
+        [weakSelf acceptConnections];
+    });
+    dispatch_resume(lsrc);
+
+    AppendLog([NSString stringWithFormat:@"HTTP server listening on 0.0.0.0:%d", boundPort]);
+    return boundPort;
+}
+
+#pragma mark - JSContext Lifecycle & Bridge
+
+- (void)installBridgeOnContext:(JSContext *)ctx {
+    __weak TransferDaemon *weakSelf = self;
+
+    ctx.exceptionHandler = ^(JSContext *context, JSValue *exception) {
+        NSString *stack = [exception[@"stack"] toString];
+        AppendLog([NSString stringWithFormat:@"JS Exception: %@ %@", exception, stack ?: @""]);
+    };
+
+    void (^logArgsBlock)(void) = ^{
+        NSArray *args = [JSContext currentArguments];
+        NSMutableArray *parts = [NSMutableArray arrayWithCapacity:args.count];
+        for (JSValue *v in args) {
+            [parts addObject:([v toString] ?: @"")];
+        }
+        AppendLog([parts componentsJoinedByString:@" "]);
+    };
+
+    ctx[@"__ios7Log"] = ^(JSValue *msg) {
+        AppendLog([msg toString] ?: @"");
+    };
+
+    ctx[@"console"] = @{
+        @"log": logArgsBlock,
+        @"info": logArgsBlock,
+        @"warn": logArgsBlock,
+        @"error": logArgsBlock
+    };
+
+    ctx[@"__ios7GetLanIp"] = ^NSString *{
+        return GetLanIPAddress();
+    };
+
+    ctx[@"__ios7IsUserToggle"] = ^BOOL{
+        TransferDaemon *s = weakSelf;
+        return s ? s.isUserToggle : NO;
+    };
+
+    ctx[@"__ios7OpenUrl"] = ^BOOL(JSValue *urlVal) {
+        if (!urlVal || urlVal.isUndefined || urlVal.isNull) return NO;
+        return OpenURLInSafari([urlVal toString]);
+    };
+
+    ctx[@"__ios7SetTimeout"] = ^double(JSValue *fnVal, JSValue *msVal) {
+        TransferDaemon *s = weakSelf;
+        if (!s || !s.running || !fnVal || fnVal.isUndefined || fnVal.isNull) return 0;
+
+        double ms = (msVal && !msVal.isUndefined && !msVal.isNull) ? [msVal toDouble] : 0;
+        if (ms < 0 || isnan(ms)) ms = 0;
+
+        uint64_t tid = s.nextTimerId++;
+        dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, s.queue);
+        if (!timer) return 0;
+
+        uint64_t delayNs = (uint64_t)(ms * (double)NSEC_PER_MSEC);
+        dispatch_source_set_timer(timer,
+                                  dispatch_time(DISPATCH_TIME_NOW, (int64_t)delayNs),
+                                  DISPATCH_TIME_FOREVER,
+                                  1ull * NSEC_PER_MSEC);
+
+        s.timers[@(tid)] = @{@"source": timer, @"callback": fnVal};
+
+        dispatch_source_set_event_handler(timer, ^{
+            TransferDaemon *strong = weakSelf;
+            if (!strong) return;
+            NSDictionary *entry = strong.timers[@(tid)];
+            if (!entry) return;
+            JSValue *cb = entry[@"callback"];
+            [strong.timers removeObjectForKey:@(tid)];
+            dispatch_source_cancel(timer);
+            if (strong.running && cb && !cb.isUndefined && !cb.isNull) {
+                [cb callWithArguments:@[]];
+            }
+        });
+
+        dispatch_resume(timer);
+        return (double)tid;
+    };
+
+    ctx[@"__ios7ClearTimeout"] = ^(JSValue *idVal) {
+        TransferDaemon *s = weakSelf;
+        if (!s || !idVal || idVal.isUndefined || idVal.isNull) return;
+        uint64_t tid = (uint64_t)[idVal toDouble];
+        NSDictionary *entry = s.timers[@(tid)];
+        if (entry) {
+            dispatch_source_t timer = entry[@"source"];
+            if (timer) dispatch_source_cancel(timer);
+            [s.timers removeObjectForKey:@(tid)];
+        }
+    };
+
+    ctx[@"__ios7ListFiles"] = ^NSArray *(JSValue *dirVal) {
+        NSString *dirPath = (dirVal && !dirVal.isUndefined && !dirVal.isNull) ? [dirVal toString] : @"/var/mobile/Media/DCIM";
+        if (dirPath.length == 0) dirPath = @"/var/mobile/Media/DCIM";
+
+        DIR *dir = opendir([dirPath UTF8String]);
+        if (!dir) return @[];
+
+        NSMutableArray *items = [[NSMutableArray alloc] init];
+        struct dirent *ent = NULL;
+        while ((ent = readdir(dir)) != NULL) {
+            if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+            NSString *name = [NSString stringWithUTF8String:ent->d_name];
+            if (!name) continue;
+            NSString *fullPath = [dirPath stringByAppendingPathComponent:name];
+            struct stat st;
+            if (lstat([fullPath UTF8String], &st) != 0) continue;
+            if (S_ISLNK(st.st_mode)) continue;
+
+            [items addObject:@{
+                @"name": name,
+                @"path": fullPath,
+                @"isDirectory": @(S_ISDIR(st.st_mode) ? YES : NO),
+                @"size": @((double)st.st_size),
+                @"mtimeMs": @(((double)st.st_mtime) * 1000.0)
+            }];
+        }
+        closedir(dir);
+        return items;
+    };
+
+    ctx[@"__ios7StatFile"] = ^NSDictionary *(JSValue *pathVal) {
+        if (!pathVal || pathVal.isUndefined || pathVal.isNull) {
+            return @{@"exists": @NO, @"isDirectory": @NO, @"isFile": @NO, @"size": @0, @"mtimeMs": @0};
+        }
+        NSString *path = [pathVal toString];
+        struct stat st;
+        if (stat([path UTF8String], &st) != 0) {
+            return @{@"exists": @NO, @"isDirectory": @NO, @"isFile": @NO, @"size": @0, @"mtimeMs": @0};
+        }
+        return @{
+            @"exists": @YES,
+            @"isDirectory": @(S_ISDIR(st.st_mode) ? YES : NO),
+            @"isFile": @(S_ISREG(st.st_mode) ? YES : NO),
+            @"size": @((double)st.st_size),
+            @"mtimeMs": @(((double)st.st_mtime) * 1000.0)
+        };
+    };
+
+    ctx[@"__ios7ReadFileBase64"] = ^id(JSValue *pathVal, JSValue *offsetVal, JSValue *lenVal) {
+        if (!pathVal || pathVal.isUndefined || pathVal.isNull) return [NSNull null];
+        NSString *path = [pathVal toString];
+        off_t offset = (offsetVal && !offsetVal.isUndefined && !offsetVal.isNull) ? (off_t)[offsetVal toDouble] : 0;
+        if (offset < 0) offset = 0;
+
+        ssize_t maxLen = (lenVal && !lenVal.isUndefined && !lenVal.isNull) ? (ssize_t)[lenVal toDouble] : -1;
+        const size_t hardCap = 32 * 1024 * 1024;
+
+        int fd = open([path UTF8String], O_RDONLY);
+        if (fd < 0) return [NSNull null];
+
+        struct stat st;
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+            close(fd);
+            return [NSNull null];
+        }
+        if (offset >= st.st_size) {
+            close(fd);
+            return @"";
+        }
+
+        off_t avail = st.st_size - offset;
+        size_t toRead = (maxLen < 0 || (off_t)maxLen > avail) ? (size_t)avail : (size_t)maxLen;
+        if (toRead > hardCap) toRead = hardCap;
+
+        if (offset > 0 && lseek(fd, offset, SEEK_SET) < 0) {
+            close(fd);
+            return [NSNull null];
+        }
+
+        NSMutableData *data = [NSMutableData dataWithLength:toRead];
+        uint8_t *ptr = (uint8_t *)data.mutableBytes;
+        size_t totalRead = 0;
+        while (totalRead < toRead) {
+            ssize_t r = read(fd, ptr + totalRead, toRead - totalRead);
+            if (r <= 0) break;
+            totalRead += (size_t)r;
+        }
+        close(fd);
+        [data setLength:totalRead];
+        return [data base64EncodedStringWithOptions:0];
+    };
+
+    ctx[@"__ios7WriteFileBase64"] = ^BOOL(JSValue *pathVal, JSValue *b64Val, JSValue *appendVal) {
+        if (!pathVal || pathVal.isUndefined || pathVal.isNull || !b64Val || b64Val.isUndefined || b64Val.isNull) {
+            return NO;
+        }
+        NSString *path = [pathVal toString];
+        NSString *b64 = [b64Val toString];
+        BOOL append = (appendVal && !appendVal.isUndefined && !appendVal.isNull) ? [appendVal toBool] : NO;
+
+        NSData *data = [[NSData alloc] initWithBase64EncodedString:b64 options:NSDataBase64DecodingIgnoreUnknownCharacters];
+        if (!data) return NO;
+
+        int flags = O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC);
+        int fd = open([path UTF8String], flags, 0644);
+        if (fd < 0) return NO;
+
+        const uint8_t *bytes = (const uint8_t *)data.bytes;
+        size_t rem = data.length;
+        BOOL ok = YES;
+        while (rem > 0) {
+            ssize_t w = write(fd, bytes, rem);
+            if (w <= 0) {
+                ok = NO;
+                break;
+            }
+            bytes += w;
+            rem -= (size_t)w;
+        }
+        close(fd);
+        return ok;
+    };
+
+    ctx[@"__ios7Mkdirp"] = ^BOOL(JSValue *pathVal) {
+        if (!pathVal || pathVal.isUndefined || pathVal.isNull) return NO;
+        NSString *path = [pathVal toString];
+        return [[NSFileManager defaultManager] createDirectoryAtPath:path
+                                         withIntermediateDirectories:YES
+                                                          attributes:nil
+                                                               error:nil];
+    };
+
+    ctx[@"__ios7HttpStart"] = ^int(JSValue *portVal, JSValue *handlerVal) {
+        TransferDaemon *s = weakSelf;
+        if (!s || !s.running) return 0;
+        int port = (portVal && !portVal.isUndefined && !portVal.isNull) ? [portVal toInt32] : 8787;
+        if (port < 0 || port > 65535) port = 8787;
+        return [s startHttpServerOnPort:port handler:handlerVal];
+    };
+
+    ctx[@"__ios7HttpStop"] = ^{
+        [weakSelf stopHttpServer];
+    };
+}
+
+- (void)startWithUserToggle:(BOOL)isUserToggle {
+    if (self.running) {
+        [self stop];
+    }
+
+    self.running = YES;
+    self.isUserToggle = isUserToggle;
+    AcquirePowerAssertion();
+
+    NSString *scriptPath = MainScriptPath();
+    NSError *err = nil;
+    NSString *script = [NSString stringWithContentsOfFile:scriptPath encoding:NSUTF8StringEncoding error:&err];
+    if (!script) {
+        AppendLog([NSString stringWithFormat:@"Cannot load %@: %@", scriptPath, err.localizedDescription ?: @"missing"]);
+        return;
+    }
+
+    JSContext *ctx = [[JSContext alloc] init];
+    self.context = ctx;
+    [self installBridgeOnContext:ctx];
+
+    AppendLog([NSString stringWithFormat:@"Starting JSContext from %@ (userToggle=%@)",
+               scriptPath, isUserToggle ? @"YES" : @"NO"]);
+
+    [ctx evaluateScript:script];
+
+    JSValue *hostObj = ctx[@"TransferHost"];
+    if (hostObj && !hostObj.isUndefined && !hostObj.isNull) {
+        JSValue *startFn = hostObj[@"start"];
+        if (startFn && !startFn.isUndefined && !startFn.isNull) {
+            NSDictionary *opts = @{
+                @"isUserToggle": @(isUserToggle),
+                @"rootDir": @"/var/mobile/Media/DCIM",
+                @"port": @8787
+            };
+            [startFn callWithArguments:@[opts]];
+        }
+    }
+}
+
+- (void)stop {
+    AppendLog(@"Stopping JSContext host");
+
+    if (self.context) {
+        JSValue *hostObj = self.context[@"TransferHost"];
+        if (hostObj && !hostObj.isUndefined && !hostObj.isNull) {
+            JSValue *stopFn = hostObj[@"stop"];
+            if (stopFn && !stopFn.isUndefined && !stopFn.isNull) {
+                [stopFn callWithArguments:@[]];
+            }
+        }
+    }
+
+    self.running = NO;
+    [self stopHttpServer];
+    [self cancelAllTimers];
+    self.context = nil;
+    ReleasePowerAssertion();
+}
+
+@end
+
+#pragma mark - Daemon Entry Point
+
+int main(int argc, char *argv[]) {
+    @autoreleasepool {
+        signal(SIGPIPE, SIG_IGN);
+        EnsureBaseDir();
+
+        dispatch_queue_t jscQueue = dispatch_queue_create("com.local.jsc.queue", DISPATCH_QUEUE_SERIAL);
+        TransferDaemon *daemon = [[TransferDaemon alloc] initWithQueue:jscQueue];
+
+        uint64_t initialState = ReadPersistedState();
+        int notifyToken = 0;
+
+        uint32_t status = notify_register_dispatch("com.local.jsc.toggle", &notifyToken, jscQueue, ^(int token) {
+            uint64_t rawState = 0;
+            notify_get_state(token, &rawState);
+            uint64_t normalized = (rawState != 0) ? 1 : 0;
+            WritePersistedState(normalized);
+
+            if (normalized == 1) {
+                if (!daemon.running) {
+                    [daemon startWithUserToggle:YES];
+                }
+            } else {
+                if (daemon.running) {
+                    [daemon stop];
+                }
+            }
+        });
+
+        daemon.notifyToken = notifyToken;
+        if (status == NOTIFY_STATUS_OK) {
+            notify_set_state(notifyToken, initialState);
+        } else {
+            AppendLog([NSString stringWithFormat:@"notify_register_dispatch failed: %u", (unsigned)status]);
+        }
+
+        AppendLog([NSString stringWithFormat:@"jsc_daemon initialized (uid=%d, bootState=%llu)",
+                   (int)getuid(), (unsigned long long)initialState]);
+
+        if (initialState == 1) {
+            dispatch_async(jscQueue, ^{
+                [daemon startWithUserToggle:NO];
+            });
+        }
+
+        dispatch_main();
+    }
+    return 0;
+}

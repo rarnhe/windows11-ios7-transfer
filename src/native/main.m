@@ -1,58 +1,58 @@
 #import <UIKit/UIKit.h>
-#import <JavaScriptCore/JavaScriptCore.h>
+#import <AudioToolbox/AudioToolbox.h>
+#include <notify.h>
+#include <stdlib.h>
 
-@interface AlbumController : UIViewController
-@property(nonatomic,strong) JSContext *context;
-@property(nonatomic,strong) UITextField *address;
-@property(nonatomic,strong) UIWebView *browser;
+@interface TransferAppDelegate : UIResponder <UIApplicationDelegate>
+@property (nonatomic, strong) UIWindow *window;
 @end
-@implementation AlbumController
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.view.backgroundColor = UIColor.whiteColor;
-    self.address = [[UITextField alloc] initWithFrame:CGRectMake(12,24,self.view.bounds.size.width-92,40)];
-    self.address.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    self.address.keyboardType = UIKeyboardTypeURL;
-    self.address.autocapitalizationType = UITextAutocapitalizationTypeNone;
-    self.address.text = [[NSUserDefaults standardUserDefaults] stringForKey:@"galleryURL"] ?: @"http://192.168.1.10:8787/";
-    [self.view addSubview:self.address];
-    UIButton *go = [UIButton buttonWithType:UIButtonTypeSystem];
-    go.frame = CGRectMake(self.view.bounds.size.width-76,24,72,40);
-    go.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
-    [go setTitle:@"打开" forState:UIControlStateNormal];
-    [go addTarget:self action:@selector(openAlbum) forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:go];
-    self.browser = [[UIWebView alloc] initWithFrame:CGRectMake(0,68,self.view.bounds.size.width,self.view.bounds.size.height-68)];
-    self.browser.autoresizingMask = UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
-    [self.view addSubview:self.browser];
-    self.context = [[JSContext alloc] init];
-    __weak AlbumController *owner = self;
-    self.context[@"galleryAddress"] = ^NSString *{return owner.address.text;};
-    self.context[@"galleryOpen"] = ^(NSString *text){
-        NSURL *url = [NSURL URLWithString:text];
-        if (!url || !url.host) return;
-        [[NSUserDefaults standardUserDefaults] setObject:text forKey:@"galleryURL"];
-        [owner.browser loadRequest:[NSURLRequest requestWithURL:url]];
-    };
-    self.context[@"galleryReport"] = ^(NSString *message){
-        [[[UIAlertView alloc] initWithTitle:@"相册" message:message delegate:nil cancelButtonTitle:@"好" otherButtonTitles:nil] show];
-    };
-    self.context.exceptionHandler = ^(JSContext *ctx, JSValue *err){NSLog(@"Gallery JS: %@",err);};
-    NSString *file = [[NSBundle mainBundle] pathForResource:@"iPadGallery_ios7" ofType:@"js"];
-    [self.context evaluateScript:[NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:nil]];
-    [self openAlbum];
-}
-- (void)openAlbum { [self.address resignFirstResponder]; [self.context[@"openGallery"] callWithArguments:@[]]; }
-@end
-@interface AlbumApp : UIResponder <UIApplicationDelegate>
-@property(nonatomic,strong) UIWindow *window;
-@end
-@implementation AlbumApp
-- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options {
+
+@implementation TransferAppDelegate
+
+- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
+    int token = 0;
+    uint64_t currentState = 0;
+    uint32_t regStatus = notify_register_check("com.local.jsc.toggle", &token);
+    if (regStatus == NOTIFY_STATUS_OK) {
+        notify_get_state(token, &currentState);
+    }
+
+    uint64_t nextState = (currentState == 0) ? 1 : 0;
+    if (regStatus == NOTIFY_STATUS_OK) {
+        notify_set_state(token, nextState);
+    }
+    notify_post("com.local.jsc.toggle");
+    if (regStatus == NOTIFY_STATUS_OK) {
+        notify_cancel(token);
+    }
+
+    application.applicationIconBadgeNumber = (nextState != 0) ? 1 : 0;
+    AudioServicesPlaySystemSound(nextState != 0 ? 1104 : 1105);
+
     self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
-    self.window.rootViewController = [[AlbumController alloc] init];
+    self.window.backgroundColor = [UIColor colorWithRed:0.13 green:0.13 blue:0.12 alpha:1.0];
+    self.window.rootViewController = [[UIViewController alloc] init];
     [self.window makeKeyAndVisible];
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        SEL suspendSel = NSSelectorFromString(@"suspend");
+        if ([application respondsToSelector:suspendSel]) {
+            IMP imp = [application methodForSelector:suspendSel];
+            void (*suspendFn)(id, SEL) = (void (*)(id, SEL))imp;
+            suspendFn(application, suspendSel);
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            exit(0);
+        });
+    });
+
     return YES;
 }
+
 @end
-int main(int argc,char **argv){@autoreleasepool{return UIApplicationMain(argc,argv,nil,NSStringFromClass([AlbumApp class]));}}
+
+int main(int argc, char *argv[]) {
+    @autoreleasepool {
+        return UIApplicationMain(argc, argv, nil, NSStringFromClass([TransferAppDelegate class]));
+    }
+}

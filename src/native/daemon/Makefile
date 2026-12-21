@@ -1,0 +1,11 @@
+TARGET := iphone:clang:9.3:7.0
+ARCHS := arm64
+
+include $(THEOS)/makefiles/common.mk
+
+TOOL_NAME = jsc_daemon
+jsc_daemon_FILES = main.m
+jsc_daemon_FRAMEWORKS = Foundation JavaScriptCore
+jsc_daemon_CFLAGS = -fobjc-arc -fno-objc-exceptions -fno-exceptions -fno-threadsafe-statics -I../includes -Iincludes -Wno-expansion-to-defined -Wno-deprecated-declarations
+
+include $(THEOS_MAKE_PATH)/tool.mk

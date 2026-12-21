@@ -1,0 +1,81 @@
+import type { CatalogPort, HostKind } from '../port/catalog';
+import type { AlbumHost, BrowserLaunchPort, LogPort, ShareServerPort } from '../port/sharing';
+import { createSimpleShareRouter, getEmbeddedAlbumTemplate } from '../shared/gallery';
+import { isValidShareUrl } from '../shared/pairing';
+
+export function openAlbum(host: AlbumHost): void {
+  var url = host.address();
+  if (isValidShareUrl(url)) host.open(url);
+  else host.report('Enter the HTTP or HTTPS gallery URL.');
+}
+
+export interface ShareSessionDeps {
+  hostKind: HostKind;
+  catalog: CatalogPort;
+  server: ShareServerPort;
+  browser?: BrowserLaunchPort;
+  log?: LogPort;
+  albumTemplate?: string;
+}
+
+export interface ShareSessionOptions {
+  port: number;
+  openBrowser: boolean;
+}
+
+export interface ActiveShareSession {
+  port: number;
+  url: string;
+  count: number;
+  rootDir: string;
+  stop: () => void;
+}
+
+export function startShareSession(deps: ShareSessionDeps, opts: ShareSessionOptions): ActiveShareSession {
+  var boundPort = 0;
+  var lanIp = deps.server.lanIp();
+  var rootDir = deps.catalog.rootDir();
+  var template = deps.albumTemplate || getEmbeddedAlbumTemplate();
+
+  function getShareUrl(): string {
+    var effectivePort = boundPort > 0 ? boundPort : opts.port;
+    return 'http://' + lanIp + ':' + String(effectivePort) + '/';
+  }
+
+  var initialItems = deps.catalog.list(rootDir);
+  var router = createSimpleShareRouter({
+    host: deps.hostKind,
+    title: deps.catalog.title(),
+    getShareUrl: getShareUrl,
+    listItems: function () {
+      return deps.catalog.list(rootDir);
+    },
+    albumTemplate: template
+  });
+
+  boundPort = deps.server.start(opts.port, router);
+  if (boundPort <= 0) {
+    throw new Error('Failed to start share server on port ' + String(opts.port));
+  }
+
+  var shareUrl = getShareUrl();
+  if (deps.log) {
+    deps.log.info('Share ready: ' + shareUrl + ' (' + String(initialItems.length) + ' files from ' + rootDir + ')');
+  }
+  if (opts.openBrowser && deps.browser) {
+    deps.browser.open(shareUrl);
+  }
+
+  return {
+    port: boundPort,
+    url: shareUrl,
+    count: initialItems.length,
+    rootDir: rootDir,
+    stop: function () {
+      deps.server.stop();
+      if (deps.log) {
+        deps.log.info('Share stopped: ' + shareUrl);
+      }
+    }
+  };
+}

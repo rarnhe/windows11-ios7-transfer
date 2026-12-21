@@ -1,18 +1,25 @@
 {
-  "name": "ipad-gallery",
+  "name": "windows11-ios7-transfer",
   "version": "1.0.0",
-  "description": "Wi-Fi photo gallery for iOS 7",
-  "main": "dist/server.js",
+  "description": "Hexagonal Windows 11 & jailbroken iOS 7 LAN folder and photo transfer",
+  "main": "dist/node.js",
   "scripts": {
     "build": "node script/build.ts",
     "build:ios7": "node script/build-ios7.ts",
     "typecheck": "tsc --noEmit",
     "test": "npm run typecheck && npm run build && node tests/ci.ts",
     "start": "node dist/server.js",
+    "control": "node dist/control.js",
     "sync": "node dist/sync.js",
     "pair": "node dist/pair.js"
   },
-  "keywords": [],
+  "keywords": [
+    "ios7",
+    "windows11",
+    "wsh",
+    "javascriptcore",
+    "lan-transfer"
+  ],
   "type": "commonjs",
   "dependencies": {
     "qrcode": "^1.5.4",
