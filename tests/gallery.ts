@@ -177,6 +177,30 @@ async function main(): Promise<void> {
       'Aborted upload must clean up .part temp file'
     );
 
+    // 4e. Portrait thumbnail aspect ratio preservation (200x600 -> 1:3 inside 440x440)
+    const tallBuf = await sharp({ create: { width: 200, height: 600, channels: 3, background: 'green' } })
+      .jpeg()
+      .toBuffer();
+    const tallRes = await fetch(
+      `${url}api/upload?name=${encodeURIComponent('tall_ratio.jpg')}&folder=${encodeURIComponent('2026-上传测试')}&append=0&final=1`,
+      { method: 'POST', body: tallBuf }
+    );
+    assert.equal(tallRes.status, 200);
+    const afterTall = (await (await fetch(`${url}api/files`)).json()) as {
+      files: Array<{ id: string; name: string }>;
+    };
+    const tallDto = afterTall.files.find(f => f.name === '2026-上传测试/tall_ratio.jpg');
+    assert(tallDto, 'Portrait image missing from /api/files');
+    const tallThumb = await data(`${url}thumb/${tallDto.id}`);
+    const tallMeta = await sharp(tallThumb).metadata();
+    assert(tallMeta.width && tallMeta.height, 'Expected valid thumbnail dimensions');
+    assert(Math.max(tallMeta.width, tallMeta.height) <= 440, 'Thumbnail exceeded 440px max side');
+    assert(
+      Math.abs(tallMeta.width / tallMeta.height - 200 / 600) < 0.02,
+      `Expected thumbnail aspect ratio ~0.333, got ${tallMeta.width}x${tallMeta.height}`
+    );
+    assert.equal((await fetch(`${url}api/delete?id=${tallDto.id}`, { method: 'POST' })).status, 200);
+
     // 5. Read flow: verify initial catalog items, image previews, Range header, and ZIP archive
     const apiRes = await fetch(`${url}api/files`);
     const apiPayload = (await apiRes.json()) as {

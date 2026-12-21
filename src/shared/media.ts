@@ -321,12 +321,63 @@ export function encodeUtf8Base64(text: string): string {
 }
 
 export function compareSharedNames(a: string, b: string): number {
-  var la = a.toLowerCase();
-  var lb = b.toLowerCase();
+  var sa = String(a || '');
+  var sb = String(b || '');
+  var la = sa.toLowerCase();
+  var lb = sb.toLowerCase();
+  var ia = 0;
+  var ib = 0;
+  var lenA = la.length;
+  var lenB = lb.length;
+
+  while (ia < lenA && ib < lenB) {
+    var ca = la.charCodeAt(ia);
+    var cb = lb.charCodeAt(ib);
+    var isDigA = ca >= 48 && ca <= 57;
+    var isDigB = cb >= 48 && cb <= 57;
+
+    if (isDigA && isDigB) {
+      var ea = ia;
+      while (ea < lenA) {
+        var da = la.charCodeAt(ea);
+        if (da < 48 || da > 57) break;
+        ea++;
+      }
+      var eb = ib;
+      while (eb < lenB) {
+        var db = lb.charCodeAt(eb);
+        if (db < 48 || db > 57) break;
+        eb++;
+      }
+      var za = ia;
+      while (za < ea && la.charCodeAt(za) === 48) za++;
+      var zb = ib;
+      while (zb < eb && lb.charCodeAt(zb) === 48) zb++;
+      var na = la.slice(za, ea);
+      var nb = lb.slice(zb, eb);
+      if (na.length !== nb.length) {
+        return na.length < nb.length ? -1 : 1;
+      }
+      if (na !== nb) {
+        return na < nb ? -1 : 1;
+      }
+      ia = ea;
+      ib = eb;
+      continue;
+    }
+
+    if (ca !== cb) {
+      return ca < cb ? -1 : 1;
+    }
+    ia++;
+    ib++;
+  }
+
+  if (lenA !== lenB) return lenA < lenB ? -1 : 1;
   if (la < lb) return -1;
   if (la > lb) return 1;
-  if (a < b) return -1;
-  if (a > b) return 1;
+  if (sa < sb) return -1;
+  if (sa > sb) return 1;
   return 0;
 }
 

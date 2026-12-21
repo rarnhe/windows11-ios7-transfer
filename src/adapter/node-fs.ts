@@ -209,7 +209,8 @@ sharp.concurrency(2);
 let tail: Promise<unknown> = Promise.resolve();
 
 export function image(item: SharedItem, kind: 'thumb' | 'view'): Promise<string> {
-  const dest = path.join(state, `${kind}-${item.id}.jpg`);
+  const cachePrefix = kind === 'thumb' ? 'thumb-fit' : kind;
+  const dest = path.join(state, `${cachePrefix}-${item.id}.jpg`);
   if (fs.existsSync(dest)) return Promise.resolve(dest);
   const inFlight = active.get(dest);
   if (inFlight) return inFlight;
@@ -219,8 +220,8 @@ export function image(item: SharedItem, kind: 'thumb' | 'view'): Promise<string>
       const tiny = kind === 'thumb';
       await sharp(item.full)
         .autoOrient()
-        .resize(tiny ? 440 : 2048, tiny ? 330 : 2048, {
-          fit: tiny ? 'cover' : 'inside',
+        .resize(tiny ? 440 : 2048, tiny ? 440 : 2048, {
+          fit: 'inside',
           withoutEnlargement: true
         })
         .flatten({ background: '#fff' })

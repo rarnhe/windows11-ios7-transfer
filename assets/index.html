@@ -249,10 +249,11 @@ h1{
   display:block;width:100%;padding:0;border:none;background:#e4ded1;
   position:relative;cursor:pointer;text-align:left;
 }
-.tile-ratio{display:block;padding-top:75%;position:relative;overflow:hidden}
+.tile-ratio{display:block;padding-top:75%;position:relative;overflow:hidden;background:#e4ded1}
 .tile-img{
-  position:absolute;top:0;left:0;width:100%;height:100%;
-  background:#dfd8c8;
+  position:absolute;top:0;right:0;bottom:0;left:0;margin:auto;
+  max-width:100%;max-height:100%;width:auto;height:auto;
+  display:block;
 }
 .tile-file-badge{
   position:absolute;top:0;left:0;right:0;bottom:0;
@@ -669,6 +670,77 @@ h1{
     };
   }
 
+  function compareNatural(a, b) {
+    var sa = String(a || '');
+    var sb = String(b || '');
+    var la = sa.toLowerCase();
+    var lb = sb.toLowerCase();
+    var ia = 0;
+    var ib = 0;
+    var lenA = la.length;
+    var lenB = lb.length;
+    var ca;
+    var cb;
+    var isDigA;
+    var isDigB;
+    var ea;
+    var eb;
+    var za;
+    var zb;
+    var na;
+    var nb;
+
+    while (ia < lenA && ib < lenB) {
+      ca = la.charCodeAt(ia);
+      cb = lb.charCodeAt(ib);
+      isDigA = ca >= 48 && ca <= 57;
+      isDigB = cb >= 48 && cb <= 57;
+
+      if (isDigA && isDigB) {
+        ea = ia;
+        while (ea < lenA && la.charCodeAt(ea) >= 48 && la.charCodeAt(ea) <= 57) {
+          ea++;
+        }
+        eb = ib;
+        while (eb < lenB && lb.charCodeAt(eb) >= 48 && lb.charCodeAt(eb) <= 57) {
+          eb++;
+        }
+        za = ia;
+        while (za < ea && la.charCodeAt(za) === 48) {
+          za++;
+        }
+        zb = ib;
+        while (zb < eb && lb.charCodeAt(zb) === 48) {
+          zb++;
+        }
+        na = la.slice(za, ea);
+        nb = lb.slice(zb, eb);
+        if (na.length !== nb.length) {
+          return na.length < nb.length ? -1 : 1;
+        }
+        if (na !== nb) {
+          return na < nb ? -1 : 1;
+        }
+        ia = ea;
+        ib = eb;
+        continue;
+      }
+
+      if (ca !== cb) {
+        return ca < cb ? -1 : 1;
+      }
+      ia++;
+      ib++;
+    }
+
+    if (lenA !== lenB) { return lenA < lenB ? -1 : 1; }
+    if (la < lb) { return -1; }
+    if (la > lb) { return 1; }
+    if (sa < sb) { return -1; }
+    if (sa > sb) { return 1; }
+    return 0;
+  }
+
   function normalizeList(list) {
     var out = [];
     if (!list || Object.prototype.toString.call(list) !== '[object Array]') {
@@ -681,6 +753,9 @@ h1{
         out.push(item);
       }
     }
+    out.sort(function (a, b) {
+      return compareNatural(a.name, b.name);
+    });
     return out;
   }
 
@@ -797,7 +872,7 @@ h1{
         dirs.push(extraFolders[i]);
       }
     }
-    dirs.sort();
+    dirs.sort(compareNatural);
     sel.innerHTML = '';
     var optAll = document.createElement('option');
     optAll.value = '';

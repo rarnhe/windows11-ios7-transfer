@@ -4,6 +4,7 @@ import os from 'node:os';
 import assert from 'node:assert/strict';
 import {
   classifyMediaKind,
+  compareSharedNames,
   computeItemId,
   decodeBase64Utf8,
   encodeContentDisposition,
@@ -197,6 +198,18 @@ function testClassicJScriptCompilerAndSharedCodecs(): void {
   assert(html.includes('&lt;Share&gt;'));
   assert(html.includes('http://192.168.1.10:8787/'));
   assert(html.includes(id1));
+
+  // Natural sorting check (ES3 shared helper + index.html) & aspect-ratio-preserving thumbnail CSS
+  assert.deepEqual(
+    ['IMG_10.JPG', 'IMG_2.JPG', 'IMG_1.JPG', 'img_20.jpg', '照片10.png', '照片2.png'].sort(compareSharedNames),
+    ['IMG_1.JPG', 'IMG_2.JPG', 'IMG_10.JPG', 'img_20.jpg', '照片2.png', '照片10.png']
+  );
+  const indexHtml = fs.readFileSync(path.resolve(process.cwd(), 'assets/index.html'), 'utf8');
+  assert(indexHtml.includes('function compareNatural('), 'assets/index.html must include compareNatural');
+  assert(
+    indexHtml.includes('max-width:100%;max-height:100%;width:auto;height:auto'),
+    'assets/index.html .tile-img must preserve natural aspect ratio'
+  );
 }
 
 function testPairingAndCore(): void {

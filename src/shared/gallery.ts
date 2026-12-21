@@ -6,6 +6,7 @@ import type {
   SharedItem
 } from '../port/file-port.ts';
 import {
+  compareSharedNames,
   decodeBase64Utf8,
   padLeft,
   replaceAllStr,
@@ -136,7 +137,7 @@ export function collectFoldersFromItems(items: SharedItem[], extraFolders?: stri
       }
     }
   }
-  dirs.sort();
+  dirs.sort(compareSharedNames);
   return dirs;
 }
 
