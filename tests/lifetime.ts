@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { setTimeout as wait } from 'node:timers/promises';
+import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { createRequire } from 'node:module';
 
@@ -61,11 +62,12 @@ export async function verifyLifetime(url: string, browser = false) {
 
 async function verifyRebind(url: string) {
   const port = Number(new URL(url).port);
+  let failure = '';
   for (let i = 0; i < 32; i++) {
     await wait(200);
     const available = await new Promise<boolean>(resolve => {
       const probe = createServer();
-      probe.once('error', () => resolve(false));
+      probe.once('error', error => { failure = error.message; resolve(false); });
       probe.listen(port, '0.0.0.0', () => probe.close(() => resolve(true)));
     });
     if (available) {
@@ -73,7 +75,9 @@ async function verifyRebind(url: string) {
       return;
     }
   }
-  const status = await fetch(url + 'api/owner', {headers:{Accept:'application/json'}, signal:AbortSignal.timeout(1500)})
-    .then(r => r.text()).catch(e => String(e));
-  assert.fail('Port still busy after closing last control page. Active streams: ' + status);
+  if (process.platform === 'win32') {
+    const lines = execFileSync('netstat.exe', ['-ano'], {encoding: 'utf8'}).split('\n');
+    console.error(lines.filter(line => line.includes(':' + port + ' ')).join('\n'));
+  }
+  assert.fail('Cannot rebind after last page close: ' + failure);
 }
