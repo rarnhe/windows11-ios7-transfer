@@ -60,7 +60,11 @@ export function wifi(): LanInterface {
       return { address: device.address, netmask: device.netmask };
     }
   }
-  for (const entries of Object.values(ifaces)) {
+  const ranked = Object.entries(ifaces).sort(([a], [b]) => {
+    const virtual = /virtual|vmware|vethernet|vbox|vpn|tunnel|tailscale|docker/i;
+    return Number(virtual.test(a)) - Number(virtual.test(b));
+  });
+  for (const [, entries] of ranked) {
     const fallback = entries?.find(
       n => n.family === 'IPv4' && !n.internal && isPrivateLanIpv4(n.address)
     );

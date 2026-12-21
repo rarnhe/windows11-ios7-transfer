@@ -17,6 +17,10 @@
 | `cscript //nologo //E:JScript dist\transfer_cscript.js` | JS 文件所在目录 |
 | `cscript //nologo //E:JScript dist\transfer_cscript.js "D:\旅行 照片"` | 指定目录，相对路径从当前工作目录解析 |
 
+自动打开的 `http://127.0.0.1:8787/` 是本机控制页。请将页面里显示的局域网网址发给 iPad，保持本机页面打开。关闭最后一个本机控制页后约 2 秒自动停止 Node 或 cscript 服务，进行中的传输也会断开。刷新和关闭远端页面不会主动停服。控制页依靠浏览器 EventSource 连接，未打开控制页时仍可手动停止。
+
+若其他设备无法打开，先在电脑上核对 `ipconfig` 中实际 Wi-Fi 或以太网的 IPv4，检查网页分享地址是否一致。避免使用虚拟网卡地址。确认两台设备之间允许互访，检查 Windows 防火墙专用网络的入站规则。Node 由 node.exe 监听，WSH 由 `%LOCALAPPDATA%\TransferHttp` 内当前版本的 HTTP 程序监听。程序不会自动修改防火墙。
+
 Node 前台运行时按 Ctrl+C 停止。WSH 后台运行时用 `cscript //nologo dist\transfer_cscript.js --stop` 停止。两个宿主均在监听成功后调用浏览器。仅在可信局域网中使用，目录可被其他设备读写和删除，建议为日常传输指定专用目录。构建会覆盖同名发布文件，保留其余文件和子目录。`state` 存储缓存及守护进程状态。
 
 WSH 使用系统 .NET Framework 4.x 的 csc.exe 首次编译内嵌 C# TcpListener，按源码 SHA-256 缓存在 `%LOCALAPPDATA%\TransferHttp`，通过标准输入输出连接 cscript 路由。配置采用 UTF-16，传输帧采用 ASCII 和 Base64。无需 PowerShell、注册 DLL 或安装 Node。iOS 7 将 `transfer_ios7.js` 部署为守护进程的 `main.js`，手动开启时打开 Safari，后台恢复保持静默。

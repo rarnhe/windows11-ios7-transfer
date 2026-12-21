@@ -1,3 +1,4 @@
+import { verifyLifetime } from './lifetime.ts';
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -7,7 +8,7 @@ for (const args of [[], ['dist']]) {
   const child = spawn(process.execPath, ['src/host/node.ts', ...args], {
     env: { ...process.env, TRANSFER_NO_BROWSER: '1', TRANSFER_LOOPBACK: '1' }, stdio: ['ignore', 'pipe', 'inherit']
   });
-  const timer = setTimeout(() => child.kill(), 20000);
+  const timer = setTimeout(() => child.kill(), 60000);
   try {
     let checked = false;
     for await (const line of createInterface({input: child.stdout})) {
@@ -19,6 +20,7 @@ for (const args of [[], ['dist']]) {
       const names = data.files.map(f => f.name);
       assert(names.includes(args.length ? 'transfer_cscript.js' : 'index.html'));
       assert(!names.includes('说明.txt'));
+      await verifyLifetime(url, !args.length);
       checked = true;
       break;
     }

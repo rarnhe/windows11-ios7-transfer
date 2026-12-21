@@ -1,3 +1,4 @@
+import { verifyLifetime } from './lifetime.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -14,7 +15,7 @@ fs.copyFileSync('dist/transfer_cscript.js', script);
 function run(...args: string[]) {
   console.log('Starting WSH', args);
   execFileSync('cscript.exe', ['//nologo', '//E:JScript', script, ...args], {
-    cwd: temp, stdio: 'inherit', timeout: 50000
+    cwd: temp, env: {...process.env, TRANSFER_NO_BROWSER: '1'}, stdio: 'inherit', timeout: 50000
   });
 }
 async function request(route: string, init?: RequestInit) {
@@ -37,7 +38,8 @@ try {
     const name = '接收' + args.length + '.bin';
     await request('api/upload?name=' + encodeURIComponent(name), {method:'POST', body: Buffer.from([0, 128, 255])});
     assert.deepEqual(fs.readFileSync(path.join(root, name)), Buffer.from([0, 128, 255]));
-    run('--stop');
+    if (args[0] === folder) run('--stop');
+    else await verifyLifetime('http://127.0.0.1:8787/', !args.length);
     await assert.rejects(fetch('http://127.0.0.1:8787/api/health', {signal: AbortSignal.timeout(2000)}));
   }
   console.log('Windows cscript default, relative, Unicode, GET, binary POST and stop passed');

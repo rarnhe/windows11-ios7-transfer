@@ -523,6 +523,20 @@ h1{
 </div>
 
 <script>
+// Only the local launch page owns the server. A LAN viewer never holds it open.
+(function () {
+  if (location.hostname !== '127.0.0.1' || !window.EventSource) return;
+  var stream;
+  function connect() {
+    if (!stream) stream = new EventSource('/api/owner');
+  }
+  window.addEventListener('pagehide', function () {
+    if (stream) stream.close();
+    stream = null;
+  });
+  window.addEventListener('pageshow', connect);
+  connect();
+}());
 (function () {
   var PAGE_SIZE = 48;
   var BLOB_MAX_BYTES = 150 * 1024 * 1024;

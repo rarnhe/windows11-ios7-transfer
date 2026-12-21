@@ -501,7 +501,7 @@ function testWshEs3Sandbox(sampleDir: string): void {
     vm.runInContext(code, launchCtx);
     assert.equal(launchedWindowStyle, 0);
     assert(launchedCmd.includes('http.exe'));
-    assert.equal(shellExecutedUrl, 'http://192.168.1.88:8787/');
+    assert.equal(shellExecutedUrl, 'http://127.0.0.1:8787/');
     const config = [...savedFiles.entries()].find(([k]) => k.endsWith('config.txt'))![1];
     assert.equal(Buffer.from(config.content.split('|')[1], 'base64').toString(), sampleDir);
     assert(config.bom);

@@ -54,6 +54,28 @@ export function build(
 
   let photos = new Map<string, SharedItem>();
   let busy = false;
+  let owners = 0;
+  let closing: NodeJS.Timeout | undefined;
+
+  function watchPage(res: http.ServerResponse) {
+    clearTimeout(closing);
+    owners++;
+    res.writeHead(200, {'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store'});
+    res.write('retry: 500\n: connected\n\n');
+    const ping = setInterval(() => res.write(': alive\n\n'), 15000);
+    res.once('close', () => {
+      clearInterval(ping);
+      // A refresh briefly disconnects the old document before attaching the new one.
+      if (--owners === 0 && server.listening) {
+        closing = setTimeout(() => {
+          if (!owners && server.listening) {
+            server.close();
+            server.closeAllConnections();
+          }
+        }, 2000);
+      }
+    });
+  }
 
   function refresh(): SharedItem[] {
     const arr = list(rootDir);
@@ -80,9 +102,11 @@ export function build(
       const effectiveHost = `${nic.address}:${effectivePort}`;
       const localhostHost = `127.0.0.1:${effectivePort}`;
 
+      // A second physical adapter may have received the request.
+      const localHost = req.socket.localAddress + ':' + effectivePort;
       const reqHost = req.headers.host || '';
       if (
-        (reqHost !== effectiveHost && reqHost !== localhostHost && reqHost !== `localhost:${effectivePort}`) ||
+        (reqHost !== localHost && reqHost !== effectiveHost && reqHost !== localhostHost && reqHost !== `localhost:${effectivePort}`) ||
         !isTrustedLanClient(req.socket.remoteAddress, nic)
       ) {
         return txt(403, res);
@@ -92,7 +116,13 @@ export function build(
       const qPos = rawUrl.indexOf('?');
       const route = qPos >= 0 ? rawUrl.slice(0, qPos) : rawUrl;
       const queryStr = qPos >= 0 ? rawUrl.slice(qPos + 1) : '';
-      const shareUrl = `http://${effectiveHost}/`;
+      if (route === '/api/owner') {
+        if (req.method !== 'GET' || req.socket.remoteAddress !== '127.0.0.1' ||
+            reqHost !== localhostHost || req.headers.accept !== 'text/event-stream' ||
+            (req.headers.origin && req.headers.origin !== 'http://' + localhostHost)) return txt(403, res);
+        return watchPage(res);
+      }
+      const shareUrl = 'http://' + (reqHost === localHost && reqHost !== localhostHost ? reqHost : effectiveHost) + '/';
 
       // ===== WRITE Endpoints (POST) =====
       if (req.method === 'POST') {
@@ -268,6 +298,7 @@ export function build(
     }
   });
 
+  server.once('close', () => clearTimeout(closing));
   server.maxConnections = 24;
   server.requestTimeout = 120000;
   server.headersTimeout = 15000;
@@ -280,7 +311,7 @@ export async function startServer(): Promise<void> {
   const { server, url } = build(nic, config.port);
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
-    server.listen(config.port, nic.address, () => resolve());
+    server.listen(config.port, nic.address === '127.0.0.1' ? nic.address : '0.0.0.0', () => resolve());
   });
   const png = await QR.toDataURL(url, { width: 300, margin: 2 });
   const panel =

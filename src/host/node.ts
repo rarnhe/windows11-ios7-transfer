@@ -71,7 +71,7 @@ export async function startDaemon(): Promise<void> {
     await wait(240);
     if (await isUp()) {
       console.log('Ready:', url);
-      openInBrowser(url);
+      openInBrowser('http://127.0.0.1:' + config.port + '/');
       return;
     }
   }
@@ -89,16 +89,31 @@ export async function serveFolder(folderArg: string, port: number = config.port)
     title: path.basename(targetDir) || config.title,
     canWrite: true
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(port, nic.address === '127.0.0.1' ? nic.address : '0.0.0.0', () => resolve());
-  });
+  // Allow an immediately preceding tab close to finish its reload grace period.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(port, nic.address === '127.0.0.1' ? nic.address : '0.0.0.0', () => {
+          server.off('error', reject);
+          resolve();
+        });
+      });
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
+      if (attempt >= 12) throw new Error('端口 ' + port + ' 仍在使用，请关闭旧共享页或指定其他端口。');
+      await wait(250);
+    }
+  }
   const addr = server.address() as { port: number };
   const activeUrl = `http://${nic.address}:${addr.port}/`;
   console.log(`Share ready (read/write): ${activeUrl}`);
   console.log(`Serving folder: ${targetDir} (${list(targetDir).length} files)`);
   console.log('Press Ctrl+C to stop.');
-  openInBrowser(activeUrl);
+  const control = 'http://127.0.0.1:' + addr.port + '/';
+  console.log('Local control page:', control);
+  openInBrowser(control);
 }
 
 export async function runControl(argv: string[] = process.argv.slice(2)): Promise<void> {

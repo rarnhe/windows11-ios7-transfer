@@ -23,7 +23,12 @@ jobs:
         run: |
           node -e "require('node:fs').writeFileSync('test_report.md','# Test report\n\nFAIL: setup or test did not complete.\n')"
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install Chrome test driver
+        if: runner.os == 'Windows'
+        run: npm install --prefix .ci --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
       - run: npm test
+        env:
+          TRANSFER_TEST_CHROME: ${{ runner.os == 'Windows' }}
       - name: Upload standalone scripts
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v6

@@ -273,13 +273,17 @@ export function startWshBackgroundShare(catalog: CatalogPort, port: number, brow
     }
     if (!fso.FileExists(ready)) continue;
     var file = fso.OpenTextFile(ready, 1, false);
-    var bound = Number(file.ReadAll());
+    var fields = file.ReadAll().split('|');
+    var bound = Number(fields[0]);
+    if (fields[1]) ip = fields[1];
     file.Close();
     if (!(bound > 0)) continue;
     var url = 'http://' + ip + ':' + String(bound) + '/';
     fso.DeleteFile(ready);
     fso.DeleteFolder(dir);
-    if (open) browser.open(url);
+    if (open && shell.ExpandEnvironmentStrings('%TRANSFER_NO_BROWSER%') !== '1') {
+      browser.open('http://127.0.0.1:' + String(bound) + '/');
+    }
     return { url: url, port: bound, count: catalog.list().length };
   }
   throw new Error('HTTP host startup timeout: ' + dir);
