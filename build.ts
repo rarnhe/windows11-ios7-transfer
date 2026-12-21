@@ -39,13 +39,15 @@ export function lowerClassicJScript(source: string): { code: string; regexes: [s
     }
   });
 
+  // Classic JScript leaks inferred function names into the enclosing scope.
+  // A property like rootDir: function rootDir() {} can replace a parameter.
   const result = babel.transformSync(source, {
     babelrc: false,
     configFile: false,
     sourceType: 'script',
     comments: false,
     compact: false,
-    presets: [['@babel/preset-env', { targets: { ie: '6' }, modules: false, loose: true, useBuiltIns: false }]],
+    presets: [['@babel/preset-env', { targets: { ie: '6' }, exclude: ['@babel/plugin-transform-function-name'], modules: false, loose: true, useBuiltIns: false }]],
     plugins: [
       legacyRegex,
       '@babel/plugin-transform-property-literals',

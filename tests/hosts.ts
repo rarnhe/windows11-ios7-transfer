@@ -281,6 +281,7 @@ function testWshEs3Sandbox(sampleDir: string): void {
 
   // Strict ASCII + ES3 + zero regex literal check + exact embedded index.html byte check
   validateClassicJScript(code);
+  assert.doesNotMatch(code, /:\s*function\s+(?:rootDir|start)\s*\(/);
   assert.deepEqual(
     extractEmbeddedPayload(code, 'transferHtmlBase64'),
     fs.readFileSync(path.resolve(process.cwd(), 'assets/index.html'))
