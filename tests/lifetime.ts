@@ -12,7 +12,9 @@ async function browserTabs(url: string) {
       const stream = page.waitForResponse(url + 'api/owner', {timeout: 8000});
       if (reload) await page.reload();
       else await page.goto(url);
-      assert.equal((await stream).status(), 200);
+      const response = await stream;
+      assert.equal(response.status(), 200);
+      assert.equal(response.headers()['content-type'], 'text/event-stream');
       assert(await page.locator('#btn-upload').count());
     }
     const first = await context.newPage();
@@ -71,5 +73,7 @@ async function verifyRebind(url: string) {
       return;
     }
   }
-  assert.fail('Port still busy after closing last control page');
+  const status = await fetch(url + 'api/owner', {headers:{Accept:'application/json'}, signal:AbortSignal.timeout(1500)})
+    .then(r => r.text()).catch(e => String(e));
+  assert.fail('Port still busy after closing last control page. Active streams: ' + status);
 }

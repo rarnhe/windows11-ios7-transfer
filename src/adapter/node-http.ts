@@ -62,7 +62,7 @@ export function build(
     owners++;
     res.writeHead(200, {'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store'});
     res.write('retry: 500\n: connected\n\n');
-    const ping = setInterval(() => res.write(': alive\n\n'), 15000);
+    const ping = setInterval(() => res.write(': alive\n\n'), 1000);
     res.once('close', () => {
       clearInterval(ping);
       // A refresh briefly disconnects the old document before attaching the new one.
