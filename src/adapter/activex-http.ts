@@ -258,7 +258,8 @@ export function startWshBackgroundShare(catalog: CatalogPort, port: number, brow
     fso.DeleteFile(output);
     fso.DeleteFile(dir + '\\http.cs');
   }
-  write('config.txt', [WScript.ScriptFullName, catalog.rootDir(), String(port), ip].join('\r\n'));
+  write('config.txt', [encodeUtf8Base64(String(WScript.ScriptFullName)),
+    encodeUtf8Base64(catalog.rootDir()), String(port), ip].join('|'));
   shell.Run('"' + binary + '" "' + dir + '"', 0, false);
   var ready = dir + '\\ready.txt';
   var error = dir + '\\error.txt';

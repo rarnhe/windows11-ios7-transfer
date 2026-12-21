@@ -502,7 +502,7 @@ function testWshEs3Sandbox(sampleDir: string): void {
     assert(launchedCmd.includes('http.exe'));
     assert.equal(shellExecutedUrl, 'http://192.168.1.88:8787/');
     const config = [...savedFiles.entries()].find(([k]) => k.endsWith('config.txt'))![1];
-    assert.equal(config.content.split('\r\n')[1], sampleDir);
+    assert.equal(Buffer.from(config.content.split('|')[1], 'base64').toString(), sampleDir);
     assert(config.bom);
     assert(!code.includes('powershell.exe'));
     assert(code.includes('TcpListener'));
