@@ -1,7 +1,7 @@
+import type { CatalogPort } from '../port/file-port.ts';
 import { getFso } from './activex-fs.ts';
 import { httpSource } from './activex-http-source.ts';
 import { encodeUtf8Base64, decodeBase64Utf8 } from '../shared/media.ts';
-import type { CatalogPort, SharedItem, WriteChunkResult } from '../port/file-port.ts';
 import type {
   BrowserLaunchPort,
   LogPort,
@@ -11,6 +11,8 @@ import type {
   ShareServerPort
 } from '../port/http-port.ts';
 import { isPrivateLanIpv4 } from '../shared/pairing.ts';
+
+declare const __HTTP_SOURCE_HASH__: string;
 
 interface WshArguments {
   length: number;
@@ -26,7 +28,7 @@ interface ShellApplication {
   ShellExecute(file: string, args?: string, dir?: string, op?: string, show?: number): void;
 }
 interface XmlHttpObject {
-  setTimeouts(a:number,b:number,c:number,d:number):void;
+  setTimeouts(resolve: number, connect: number, send: number, receive: number): void;
   open(method: string, url: string, async: boolean): void;
   send(body?: string): void;
 }
@@ -170,7 +172,7 @@ export function stopWshBackgroundShare(port: number): void {
   if (!hasWshRuntime()) return;
   try {
     var xhr = new ActiveXObject('MSXML2.ServerXMLHTTP.6.0') as XmlHttpObject;
-    xhr.setTimeouts(500,500,500,2000);
+    xhr.setTimeouts(500, 500, 500, 2000);
     xhr.open('GET', 'http://127.0.0.1:' + String(port) + '/api/stop', false);
     xhr.send('');
   } catch (e) {
@@ -244,13 +246,20 @@ export function startWshBackgroundShare(catalog: CatalogPort, port: number, brow
   }
   var ip = discoverWindowsLanIp();
   var compiler = shell.ExpandEnvironmentStrings('%SystemRoot%\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe');
-  var exe = '"' + dir + '\\http.exe"';
-  write('http.cs', httpSource());
-  if (shell.Run('"' + compiler + '" /nologo /target:winexe /out:' + exe + ' "' + dir + '\\http.cs"', 0, true) !== 0) {
-    throw new Error('Cannot compile .NET HTTP host: ' + dir);
+  var cache = shell.ExpandEnvironmentStrings('%LOCALAPPDATA%') + '\\TransferHttp';
+  if (!fso.FolderExists(cache)) fso.CreateFolder(cache);
+  var binary = cache + '\\' + __HTTP_SOURCE_HASH__ + '-http.exe';
+  if (!fso.FileExists(binary)) {
+    write('http.cs', httpSource());
+    var output = dir + '\\http.exe';
+    var compile = '"' + compiler + '" /nologo /target:winexe /out:"' + output + '" "' + dir + '\\http.cs"';
+    if (shell.Run(compile, 0, true) !== 0) throw new Error('Cannot compile .NET HTTP host: ' + dir);
+    fso.CopyFile(output, binary, false);
+    fso.DeleteFile(output);
+    fso.DeleteFile(dir + '\\http.cs');
   }
   write('config.txt', [WScript.ScriptFullName, catalog.rootDir(), String(port), ip].join('\r\n'));
-  shell.Run(exe + ' "' + dir + '"', 0, false);
+  shell.Run('"' + binary + '" "' + dir + '"', 0, false);
   var ready = dir + '\\ready.txt';
   var error = dir + '\\error.txt';
   for (var i = 0; i < 300; i++) {
@@ -267,6 +276,8 @@ export function startWshBackgroundShare(catalog: CatalogPort, port: number, brow
     file.Close();
     if (!(bound > 0)) continue;
     var url = 'http://' + ip + ':' + String(bound) + '/';
+    fso.DeleteFile(ready);
+    fso.DeleteFolder(dir);
     if (open) browser.open(url);
     return { url: url, port: bound, count: catalog.list().length };
   }

@@ -3,20 +3,13 @@ import type {
   ShareFileDTO,
   ShareFilesPayload,
   ShareMetaDTO,
-  SharedItem,
-  WriteChunkResult
+  SharedItem
 } from '../port/file-port.ts';
-import type { ShareRequest, ShareResponse } from '../port/http-port.ts';
 import {
   decodeBase64Utf8,
-  encodeContentDisposition,
-  encodeUtf8Base64,
   padLeft,
-  parseQueryParam,
   replaceAllStr,
-  sanitizeRelPath,
-  sanitizeUploadFileName,
-  startsWithStr
+  sanitizeRelPath
 } from './media.ts';
 
 declare const __TRANSFER_HTML_BASE64__: string | undefined;

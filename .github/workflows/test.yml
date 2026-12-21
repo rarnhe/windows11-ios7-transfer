@@ -22,18 +22,18 @@ jobs:
       - name: Initialize failure report
         run: |
           node -e "require('node:fs').writeFileSync('test_report.md','# Test report\n\nFAIL: setup or test did not complete.\n')"
-      - run: npm ci --no-audit --no-fund
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm test
       - name: Upload standalone scripts
         if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: transfer-standalone
           path: |
             dist/transfer_cscript.js
             dist/transfer_ios7.js
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: test-report-${{ matrix.os }}

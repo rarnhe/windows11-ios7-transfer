@@ -1,13 +1,8 @@
 import type { CatalogPort, SharedItem, WriteChunkResult } from '../port/file-port.ts';
 import {
-  classifyMediaKind,
+  describeFile,
   compareSharedNames,
-  computeItemId,
   getBaseName,
-  getExtension,
-  getPosixDirName,
-  guessMimeType,
-  isImageExtension,
   nextCollisionFreeName,
   sanitizeRelPath,
   sanitizeUploadFileName,
@@ -40,6 +35,8 @@ interface FileSystemObject {
   GetParentFolderName(path: string): string;
   GetAbsolutePathName(path: string): string;
   CreateFolder(path: string): void;
+  CopyFile(source: string, destination: string, overwrite: boolean): void;
+  DeleteFolder(path: string): void;
   DeleteFile(path: string, force?: boolean): void;
   OpenTextFile(path: string, iomode?: number, create?: boolean, format?: number): { ReadAll(): string; Close(): void };
 }
@@ -157,19 +154,7 @@ export function createWshCatalog(rootDir: string, shareTitle?: string): CatalogP
         var rel = relPrefix ? relPrefix + '/' + fname : fname;
         var size = Number(file.Size) || 0;
         var mtimeMs = file.DateLastModified ? Number(new Date(file.DateLastModified as string).getTime()) || 0 : 0;
-        var ext = getExtension(fname);
-        items.push({
-          id: computeItemId(rel, size, mtimeMs),
-          full: String(file.Path),
-          name: rel,
-          fileName: fname,
-          folder: getPosixDirName(rel),
-          size: size,
-          mtimeMs: mtimeMs,
-          mime: guessMimeType(fname),
-          kind: classifyMediaKind(fname),
-          isImage: isImageExtension(ext)
-        });
+        items.push(describeFile(String(file.Path), rel, size, mtimeMs));
       }
 
       var subEnum = new Enumerator(folder.SubFolders);

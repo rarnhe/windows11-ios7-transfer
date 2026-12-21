@@ -1,19 +1,13 @@
 import type {
   HostKind,
-  ShareFileDTO,
-  ShareFilesPayload,
-  ShareMetaDTO,
   SharedItem,
   WriteChunkResult
 } from '../port/file-port.ts';
 import type { ShareRequest, ShareResponse } from '../port/http-port.ts';
 import {
-  decodeBase64Utf8,
   encodeContentDisposition,
   encodeUtf8Base64,
-  padLeft,
   parseQueryParam,
-  replaceAllStr,
   sanitizeRelPath,
   sanitizeUploadFileName,
   startsWithStr

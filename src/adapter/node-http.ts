@@ -14,13 +14,10 @@ import {
 } from '../shared/gallery.ts';
 import {
   encodeContentDisposition,
-  nextCollisionFreeName,
-  parseQueryParam,
-  sanitizeRelPath,
-  sanitizeUploadFileName
+  parseQueryParam
 } from '../shared/media.ts';
 import { isTrustedLanClient } from '../shared/pairing.ts';
-import { config, getAssetPath, image, list, listFolders, resolveSafeSubdir, state, wifi } from './node-fs.ts';
+import { config, getAssetPath, image, list, listFolders, uploadTarget, createNodeCatalog, state, wifi } from './node-fs.ts';
 
 const HTML_MIME = 'text/html; charset=utf-8';
 const JSON_MIME = 'application/json; charset=utf-8';
@@ -50,6 +47,7 @@ export function build(
   options?: BuildServerOptions
 ): { server: http.Server; url: string } {
   const rootDir = options?.rootDir ?? config.source;
+  const catalog = createNodeCatalog(rootDir);
   const title = options?.title ?? config.title;
   const canWrite = options?.canWrite ?? true;
   const indexTemplate = loadIndexTemplate();
@@ -107,13 +105,7 @@ export function build(
           const rawFolder = parseQueryParam(queryStr, 'folder');
           const isAppend = parseQueryParam(queryStr, 'append') === '1';
 
-          const { cleanFolder, targetDir } = resolveSafeSubdir(rootDir, rawFolder);
-          fs.mkdirSync(targetDir, { recursive: true });
-          const safeName = sanitizeUploadFileName(rawName);
-          const finalName = isAppend
-            ? safeName
-            : nextCollisionFreeName(safeName, candidate => fs.existsSync(path.join(targetDir, candidate)));
-          const destFull = path.join(targetDir, finalName);
+          const {cleanFolder, finalName, destFull} = uploadTarget(rootDir, rawFolder, rawName, isAppend);
 
           await new Promise<void>((resolve, reject) => {
             const ws = fs.createWriteStream(destFull, { flags: isAppend ? 'a' : 'w' });
@@ -130,11 +122,9 @@ export function build(
 
         if (route === '/api/mkdir') {
           const rawFolder = parseQueryParam(queryStr, 'folder');
-          const { cleanFolder, targetDir } = resolveSafeSubdir(rootDir, rawFolder);
-          if (!cleanFolder) {
-            return txt(400, res, '{"ok":false,"error":"Invalid folder name"}', JSON_MIME);
-          }
-          fs.mkdirSync(targetDir, { recursive: true });
+          let cleanFolder: string;
+          try { cleanFolder = catalog.createFolder!(rawFolder); }
+          catch { return txt(400, res, '{"ok":false,"error":"Invalid folder name"}', JSON_MIME); }
           return txt(200, res, JSON.stringify({ ok: true, folder: cleanFolder }), JSON_MIME);
         }
 
@@ -151,16 +141,8 @@ export function build(
           if (!target || !fs.existsSync(target.full)) {
             return txt(404, res, '{"ok":false,"error":"File not found"}', JSON_MIME);
           }
-          const resolvedRoot = fs.realpathSync(rootDir);
-          const realTarget = fs.realpathSync(target.full);
-          const rel = path.relative(resolvedRoot, realTarget);
-          if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+          if (!catalog.deleteItem!(target)) {
             return txt(403, res, '{"ok":false,"error":"Forbidden path"}', JSON_MIME);
-          }
-          fs.unlinkSync(realTarget);
-          for (const kind of ['thumb', 'view']) {
-            const cached = path.join(state, `${kind}-${target.id}.jpg`);
-            if (fs.existsSync(cached)) fs.rmSync(cached, { force: true });
           }
           refresh();
           return txt(200, res, JSON.stringify({ ok: true, deleted: target.name }), JSON_MIME);

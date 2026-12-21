@@ -19,7 +19,7 @@
 
 Node 前台运行时按 Ctrl+C 停止。WSH 后台运行时用 `cscript //nologo dist\transfer_cscript.js --stop` 停止。两个宿主均在监听成功后调用浏览器。仅在可信局域网中使用，目录可被其他设备读写和删除，建议为日常传输指定专用目录。构建会覆盖同名发布文件，保留其余文件和子目录。`state` 存储缓存及守护进程状态。
 
-WSH 使用系统 .NET Framework 4.x 的 csc.exe 在临时目录编译内嵌 C# TcpListener，通过标准输入输出连接 cscript 路由。配置采用 UTF-16，传输帧采用 ASCII 和 Base64。无需 PowerShell、注册 DLL 或安装 Node。iOS 7 将 `transfer_ios7.js` 部署为守护进程的 `main.js`，手动开启时打开 Safari，后台恢复保持静默。
+WSH 使用系统 .NET Framework 4.x 的 csc.exe 首次编译内嵌 C# TcpListener，按源码 SHA-256 缓存在 `%LOCALAPPDATA%\TransferHttp`，通过标准输入输出连接 cscript 路由。配置采用 UTF-16，传输帧采用 ASCII 和 Base64。无需 PowerShell、注册 DLL 或安装 Node。iOS 7 将 `transfer_ios7.js` 部署为守护进程的 `main.js`，手动开启时打开 Safari，后台恢复保持静默。
 
 `npm test` 生成 `test_report.md`。Actions 在 Windows、Ubuntu、macOS 各自上传报告，Windows 另测真实 cscript 和 .NET 服务并上传两个单文件脚本。
 

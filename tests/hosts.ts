@@ -60,7 +60,7 @@ function testIos7VmSandbox(sampleDir: string): void {
     __ios7ListFiles: (dirPath: string) => {
       if (!fs.existsSync(dirPath)) return [];
       return fs.readdirSync(dirPath, { withFileTypes: true }).map(ent => {
-        const full = path.join(dirPath, ent.name);
+        const full = path.posix.join(dirPath, ent.name);
         const st = fs.statSync(full);
         return {
           name: ent.name,
@@ -457,6 +457,9 @@ function testWshEs3Sandbox(sampleDir: string): void {
             ...fso,
             GetTempName: () => 'session',
             CreateFolder: () => {},
+            CopyFile: () => {},
+            DeleteFile: () => {},
+            DeleteFolder: () => {},
             CreateTextFile: (name: string, overwrite: boolean, unicode: boolean) => ({
               Write: (content: string) => savedFiles.set(name, {content, bom: unicode}), Close: () => {}
             }),
@@ -537,7 +540,7 @@ function main(): void {
     fs.writeFileSync(path.join(sub, '测试视频.mp4'), Buffer.from('mp4-stub'));
     fs.writeFileSync(path.join(tmp, 'notes.txt'), 'hello');
 
-    testIos7VmSandbox(tmp);
+    testIos7VmSandbox(tmp.split(path.sep).join('/'));
     testWshEs3Sandbox(tmp);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

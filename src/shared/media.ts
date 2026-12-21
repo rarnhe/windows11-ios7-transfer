@@ -1,4 +1,4 @@
-import type { MediaKind } from '../port/file-port.ts';
+import type { MediaKind, SharedItem } from '../port/file-port.ts';
 
 export function trimStr(s: string): string {
   return String(s).replace(/^\s+|\s+$/g, '');
@@ -328,4 +328,20 @@ export function compareSharedNames(a: string, b: string): number {
   if (a < b) return -1;
   if (a > b) return 1;
   return 0;
+}
+
+export function describeFile(full: string, name: string, size: number, mtimeMs: number): SharedItem {
+  var fileName = getBaseName(name);
+  return {
+    id: computeItemId(name, size, mtimeMs),
+    full: full,
+    name: name,
+    fileName: fileName,
+    folder: getPosixDirName(name),
+    size: size,
+    mtimeMs: mtimeMs,
+    mime: guessMimeType(fileName),
+    kind: classifyMediaKind(fileName),
+    isImage: isImageExtension(getExtension(fileName))
+  };
 }

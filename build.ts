@@ -1,6 +1,8 @@
 import { build, type Plugin } from 'esbuild';
 import { writeWindowsRegistryFiles } from './script/registry.ts';
 import ts from 'typescript';
+import { createHash } from 'node:crypto';
+import { httpSource } from './src/adapter/activex-http-source.ts';
 import babel from '@babel/core';
 import type { PluginObj } from '@babel/core';
 import { parse } from 'acorn';
@@ -118,7 +120,10 @@ export async function buildRelease(options: { projectRoot?: string; outputDir?: 
   validateHtmlInlineScriptsEs5(htmlBytes.toString('utf8'));
 
   const payload = embedBase64('transferHtmlBase64', htmlBytes);
-  const define = { __TRANSFER_HTML_BASE64__: 'transferHtmlBase64' };
+  const define = {
+    __TRANSFER_HTML_BASE64__: 'transferHtmlBase64',
+    __HTTP_SOURCE_HASH__: JSON.stringify(createHash('sha256').update(httpSource()).digest('hex'))
+  };
   const tsEs5Plugin: Plugin = {
     name: 'ts-es5-transpile',
     setup(api) {

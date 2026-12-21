@@ -2,7 +2,6 @@ import type { HostStartOptions, HostStatus } from '../port/http-port.ts';
 import { openAlbum, startShareSession, type ActiveShareSession } from '../core/album.ts';
 import {
   createIos7Browser,
-
   createIos7Log,
   createIos7Server,
   createIos7Timers,

@@ -29,6 +29,7 @@ async function run(): Promise<void> {
 
     // 1. Hexagonal architecture, flat dist/, single index.html, UTF-16LE .reg & Babel ES3 unit tests
     runTsTest('tests/architecture.ts', env);
+    if (process.platform === 'win32') runTsTest('tests/windows.ts', env);
 
     // 2. Trusted LAN Node.js Read/Write HTTP server & SFTP transfer integration tests
     runTsTest('tests/gallery.ts', env);
@@ -38,7 +39,6 @@ async function run(): Promise<void> {
     runTsTest('tests/hosts.ts', env);
 
     runTsTest('tests/launch.ts', env);
-    if (process.platform === 'win32') runTsTest('tests/windows.ts', env);
 
     // 4. Final dist/ cleanliness assertion: zero subdirectories and only 2 .js files
     const distEntries = fs.readdirSync(path.resolve(process.cwd(), 'dist'), { withFileTypes: true });

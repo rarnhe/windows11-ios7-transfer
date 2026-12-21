@@ -41,8 +41,6 @@ export const config: AlbumConfig = fs.existsSync(configPath)
   ? JSON.parse(fs.readFileSync(configPath, 'utf8'))
   : { source: process.cwd(), port: 8787, title: 'Album' };
 
-if (!process.env.GALLERY_CONFIG) config.source = getAssetPath('');
-
 export const state: string = process.env.GALLERY_STATE || path.join(projectRoot, 'state');
 fs.mkdirSync(state, { recursive: true });
 
@@ -146,12 +144,28 @@ export function listFolders(root: string = config.source): string[] {
 export function resolveSafeSubdir(root: string, relFolder: string): { resolvedRoot: string; cleanFolder: string; targetDir: string } {
   const resolvedRoot = fs.realpathSync(root);
   const cleanFolder = sanitizeRelPath(relFolder);
-  const targetDir = cleanFolder ? path.resolve(resolvedRoot, ...cleanFolder.split('/')) : resolvedRoot;
+  let targetDir = resolvedRoot;
+  for (const part of cleanFolder.split('/')) {
+    targetDir = path.join(targetDir, part);
+    if (fs.lstatSync(targetDir, {throwIfNoEntry: false})?.isSymbolicLink()) throw new Error('Invalid folder link');
+  }
   const relCheck = path.relative(resolvedRoot, targetDir);
   if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
     throw new Error('Invalid folder path');
   }
   return { resolvedRoot, cleanFolder, targetDir };
+}
+
+export function uploadTarget(rootDir: string, relFolder: string, fileName: string, append: boolean) {
+  const { cleanFolder, targetDir } = resolveSafeSubdir(rootDir, relFolder);
+  fs.mkdirSync(targetDir, { recursive: true });
+  const safeName = sanitizeUploadFileName(fileName);
+  const finalName = append
+    ? safeName
+    : nextCollisionFreeName(safeName, candidate => fs.existsSync(path.join(targetDir, candidate)));
+  const destFull = path.join(targetDir, finalName);
+  if (fs.lstatSync(destFull, {throwIfNoEntry: false})?.isSymbolicLink()) throw new Error('Invalid file link');
+  return {cleanFolder, finalName, destFull};
 }
 
 const active = new Map<string, Promise<string>>();
@@ -197,13 +211,7 @@ export function createNodeCatalog(rootDir: string = config.source, albumTitle: s
     canWrite: () => true,
     resolveImage: (item: SharedItem, kind: 'thumb' | 'view') => image(item, kind),
     writeFileChunk: (relFolder: string, fileName: string, bodyBase64: string, append: boolean): WriteChunkResult => {
-      const { cleanFolder, targetDir } = resolveSafeSubdir(rootDir, relFolder);
-      fs.mkdirSync(targetDir, { recursive: true });
-      const safeName = sanitizeUploadFileName(fileName);
-      const finalName = append
-        ? safeName
-        : nextCollisionFreeName(safeName, candidate => fs.existsSync(path.join(targetDir, candidate)));
-      const destFull = path.join(targetDir, finalName);
+      const {cleanFolder, finalName, destFull} = uploadTarget(rootDir, relFolder, fileName, append);
       const bytes = Buffer.from(bodyBase64 || '', 'base64');
       fs.writeFileSync(destFull, bytes, { flag: append ? 'a' : 'w' });
       return {

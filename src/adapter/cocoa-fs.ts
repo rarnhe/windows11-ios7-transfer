@@ -1,13 +1,8 @@
 import type { CatalogPort, SharedItem, WriteChunkResult } from '../port/file-port.ts';
 import {
-  classifyMediaKind,
+  describeFile,
   compareSharedNames,
-  computeItemId,
   getBaseName,
-  getExtension,
-  getPosixDirName,
-  guessMimeType,
-  isImageExtension,
   nextCollisionFreeName,
   sanitizeRelPath,
   sanitizeUploadFileName,
@@ -72,21 +67,9 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
           continue;
         }
         var rel = startsWithStr(full, base + '/') ? full.slice(base.length + 1) : entry.name;
-        var ext = getExtension(entry.name);
         var size = Number(entry.size) || 0;
         var mtimeMs = Number(entry.mtimeMs) || 0;
-        items.push({
-          id: computeItemId(rel, size, mtimeMs),
-          full: full,
-          name: rel,
-          fileName: getBaseName(rel),
-          folder: getPosixDirName(rel),
-          size: size,
-          mtimeMs: mtimeMs,
-          mime: guessMimeType(entry.name),
-          kind: classifyMediaKind(entry.name),
-          isImage: isImageExtension(ext)
-        });
+        items.push(describeFile(full, rel, size, mtimeMs));
       }
     }
 

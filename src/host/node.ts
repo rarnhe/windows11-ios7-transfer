@@ -84,7 +84,7 @@ export async function serveFolder(folderArg: string, port: number = config.port)
     throw new Error(`目录不存在: ${targetDir}`);
   }
   const nic = wifi();
-  const { server, url } = build(nic, port, {
+  const { server } = build(nic, port, {
     rootDir: targetDir,
     title: path.basename(targetDir) || config.title,
     canWrite: true
