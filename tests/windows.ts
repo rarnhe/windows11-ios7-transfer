@@ -12,6 +12,7 @@ fs.mkdirSync(dist);
 fs.mkdirSync(path.join(temp, folder));
 fs.copyFileSync('dist/transfer_cscript.js', script);
 function run(...args: string[]) {
+  console.log('Starting WSH', args);
   execFileSync('cscript.exe', ['//nologo', '//E:JScript', script, ...args], {
     cwd: temp, stdio: 'inherit', timeout: 50000
   });
@@ -40,6 +41,16 @@ try {
     await assert.rejects(fetch('http://127.0.0.1:8787/api/health', {signal: AbortSignal.timeout(2000)}));
   }
   console.log('Windows cscript default, relative, Unicode, GET, binary POST and stop passed');
+} catch (error) {
+  for (const name of fs.readdirSync(os.tmpdir()).filter(n => n.startsWith('win11-ios7-share-'))) {
+    const work = path.join(os.tmpdir(), name);
+    const files = fs.readdirSync(work);
+    console.error('WSH startup files', files);
+    if (files.includes('error.txt')) console.error(fs.readFileSync(path.join(work, 'error.txt'), 'utf16le'));
+    if (files.includes('http.cs')) execFileSync(path.join(process.env.SystemRoot!, 'Microsoft.NET/Framework/v4.0.30319/csc.exe'),
+      ['/nologo', '/target:winexe', 'http.cs'], {cwd: work, stdio: 'inherit'});
+  }
+  throw error;
 } finally {
   run('--stop');
   fs.rmSync(temp, {recursive: true, force: true});

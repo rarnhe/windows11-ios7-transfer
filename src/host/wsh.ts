@@ -115,7 +115,9 @@ export function run(opts?: HostStartOptions): HostStatus {
         run();
       }
     } catch (error) {
-      browser.report('LAN HTTP server failed: ' + String(error));
+      var detail = error as { number?: number; description?: string; message?: string };
+      browser.report('LAN HTTP server failed (' + String(detail.number) + '): ' +
+        (detail.message || detail.description || String(error)));
     }
   }
 })();
