@@ -1,0 +1,32 @@
+{
+  "name": "ipad-gallery",
+  "version": "1.0.0",
+  "description": "Wi-Fi photo gallery for iOS 7",
+  "main": "dist/server.js",
+  "scripts": {
+    "build": "node script/build.ts",
+    "build:ios7": "node script/build-ios7.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run typecheck && npm run build && node tests/ci.ts",
+    "start": "node dist/server.js",
+    "sync": "node dist/sync.js",
+    "pair": "node dist/pair.js"
+  },
+  "keywords": [],
+  "type": "commonjs",
+  "dependencies": {
+    "qrcode": "^1.5.4",
+    "sharp": "^0.35.6",
+    "ssh2": "^2.0.0",
+    "yauzl": "^3.4.0",
+    "yazl": "^3.3.1"
+  },
+  "private": true,
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/ssh2": "^1.15.6",
+    "acorn": "^8.19.2",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3"
+  }
+}

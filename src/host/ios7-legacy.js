@@ -1,0 +1,1 @@
+function openGallery() { GalleryHost.run(); }
