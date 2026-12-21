@@ -210,6 +210,20 @@ function testClassicJScriptCompilerAndSharedCodecs(): void {
     indexHtml.includes('max-width:100%;max-height:100%;width:auto;height:auto'),
     'assets/index.html .tile-img must preserve natural aspect ratio'
   );
+  assert(
+    indexHtml.includes('body.is-portrait .tile-ratio{padding-top:133.3333%}'),
+    'assets/index.html must use 3:4 thumbnail frame in portrait orientation'
+  );
+  assert(
+    indexHtml.includes('body.is-landscape .tile-ratio{padding-top:75%}'),
+    'assets/index.html must use 4:3 thumbnail frame in landscape orientation'
+  );
+  assert(
+    indexHtml.includes('body.client-windows .tile-ratio.is-image{padding-top:0') &&
+      indexHtml.includes('width:100%;height:auto'),
+    'assets/index.html must eliminate whitespace inside image frames on Windows'
+  );
+  assert(indexHtml.includes('orientationchange'), 'assets/index.html must handle orientationchange');
 }
 
 function testPairingAndCore(): void {

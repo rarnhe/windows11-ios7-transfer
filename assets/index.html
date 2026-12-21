@@ -247,7 +247,7 @@ h1{
 }
 .tile-media{
   display:block;width:100%;padding:0;border:none;background:#e4ded1;
-  position:relative;cursor:pointer;text-align:left;
+  position:relative;cursor:pointer;text-align:left;line-height:0;font-size:0;
 }
 .tile-ratio{display:block;padding-top:75%;position:relative;overflow:hidden;background:#e4ded1}
 .tile-img{
@@ -262,7 +262,7 @@ h1{
 }
 .ext-pill{
   display:inline-block;padding:7px 14px;
-  font-size:15px;font-weight:700;letter-spacing:1px;
+  font-size:15px;line-height:normal;font-weight:700;letter-spacing:1px;
   color:#fff;background:#48665c;
   -webkit-border-radius:8px;border-radius:8px;
 }
@@ -272,8 +272,21 @@ h1{
 .tile-index{
   position:absolute;top:6px;left:6px;padding:2px 6px;
   background:rgba(20,32,29,0.65);color:#fff;
-  font-size:11px;font-weight:600;
+  font-size:11px;line-height:normal;font-weight:600;
   -webkit-border-radius:5px;border-radius:5px;
+}
+@media (orientation:portrait){
+  .tile-ratio{padding-top:133.3333%}
+  .tile-file-badge{padding-top:52%}
+}
+body.is-landscape .tile-ratio{padding-top:75%}
+body.is-landscape .tile-file-badge{padding-top:26%}
+body.is-portrait .tile-ratio{padding-top:133.3333%}
+body.is-portrait .tile-file-badge{padding-top:52%}
+body.client-windows .tile-ratio.is-image{padding-top:0;background:transparent}
+body.client-windows .tile-ratio.is-image .tile-img{
+  position:static;top:auto;right:auto;bottom:auto;left:auto;margin:0;
+  width:100%;height:auto;max-width:100%;max-height:none;display:block;
 }
 .tile-meta{
   padding:8px 10px;font-size:12px;border-top:1px solid #e6e0d2;
@@ -1000,7 +1013,7 @@ h1{
     mediaBtn.title = f.name;
 
     var ratio = document.createElement('span');
-    ratio.className = 'tile-ratio';
+    ratio.className = f.isImage ? 'tile-ratio is-image' : 'tile-ratio';
 
     if (f.isImage) {
       var img = document.createElement('img');
@@ -2048,6 +2061,37 @@ h1{
     if (code === 37) { showStageAt(stagePos - 1); }
     if (code === 39) { showStageAt(stagePos + 1); }
   };
+
+  // ===== Viewport Orientation & Client Detection =====
+  var isWindowsClient = /Windows/i.test(navigator.userAgent || '');
+
+  function detectIsPortrait() {
+    if (typeof window.orientation === 'number') {
+      return Math.abs(window.orientation) !== 90;
+    }
+    var w = window.innerWidth || (document.documentElement ? document.documentElement.clientWidth : 0);
+    var h = window.innerHeight || (document.documentElement ? document.documentElement.clientHeight : 0);
+    return h > w;
+  }
+
+  function syncViewportClasses() {
+    if (!document.body) { return; }
+    var classes = [];
+    if (isWindowsClient) {
+      classes.push('client-windows');
+    }
+    classes.push(detectIsPortrait() ? 'is-portrait' : 'is-landscape');
+    document.body.className = classes.join(' ');
+  }
+
+  syncViewportClasses();
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('orientationchange', function () {
+      syncViewportClasses();
+      setTimeout(syncViewportClasses, 150);
+    }, false);
+    window.addEventListener('resize', syncViewportClasses, false);
+  }
 
   // ===== Bootstrap =====
   var initialMeta = readJsonFromTextarea('tpl-meta', null);
