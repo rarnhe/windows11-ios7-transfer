@@ -7,10 +7,10 @@ import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import ssh2, { type SFTPWrapper } from 'ssh2';
 const { Client } = ssh2;
-import type { Destination, FileDetails, PhotoSource, SyncResult, SyncTarget } from '../port/transfer.ts';
+import type { Destination, FileDetails, PhotoSource, SyncResult, SyncTarget } from '../port/file-port.ts';
 import { copyPhotos } from '../core/transfer.ts';
-import { config, list, state, wifi } from './catalog.ts';
-import { device } from './pairing.ts';
+import { config, list, state, wifi } from './node-fs.ts';
+import { device } from './node-pairing.ts';
 
 function getKeyBox(): string {
   const base = process.env.LOCALAPPDATA || os.homedir();

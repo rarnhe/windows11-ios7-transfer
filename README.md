@@ -6,6 +6,23 @@
 
 ---
 
+## 快速启动
+
+安装依赖后在仓库根目录运行 `node build.ts`。以下命令每次任选一条，默认端口为 8787。
+
+| 命令 | 共享目录 |
+| --- | --- |
+| `node src\host\node.ts` | 仓库的 `assets` |
+| `node src\host\node.ts dist` | 当前工作目录下的 `dist` |
+| `cscript //nologo //E:JScript dist\transfer_cscript.js` | JS 文件所在目录 |
+| `cscript //nologo //E:JScript dist\transfer_cscript.js "D:\旅行 照片"` | 指定目录，相对路径从当前工作目录解析 |
+
+Node 前台运行时按 Ctrl+C 停止。WSH 后台运行时用 `cscript //nologo dist\transfer_cscript.js --stop` 停止。两个宿主均在监听成功后调用浏览器。仅在可信局域网中使用，目录可被其他设备读写和删除，建议为日常传输指定专用目录。构建会覆盖同名发布文件，保留其余文件和子目录。`state` 存储缓存及守护进程状态。
+
+WSH 使用系统 .NET Framework 4.x 的 csc.exe 在临时目录编译内嵌 C# TcpListener，通过标准输入输出连接 cscript 路由。配置采用 UTF-16，传输帧采用 ASCII 和 Base64。无需 PowerShell、注册 DLL 或安装 Node。iOS 7 将 `transfer_ios7.js` 部署为守护进程的 `main.js`，手动开启时打开 Safari，后台恢复保持静默。
+
+`npm test` 生成 `test_report.md`。Actions 在 Windows、Ubuntu、macOS 各自上传报告，Windows 另测真实 cscript 和 .NET 服务并上传两个单文件脚本。
+
 ## 一、环境配置
 
 ### 1. Windows 11 Node.js 环境配置（构建与开发必配）
@@ -57,15 +74,15 @@ windows11-ios7-transfer/
 │   ├── uninstall-folder-share.reg  # Windows 11/10 资源管理器右键菜单卸载脚本（UTF-16LE BOM）
 │   ├── Transfer.ipa            # build:ios7 生成的 iOS 7 arm64 越狱可用 IPA（内附 daemon 部署组件）
 │   └── com.local.transfer_1.0.0_iphoneos-arm.deb  # build:ios7 生成的 Cydia/dpkg 一键安装包
+├── build.ts                # 单文件 JS 打包器（esbuild + Babel IE6/ES3 & ES5 + acorn 语法校验 + .reg 生成）
 ├── script/
-│   ├── build.ts                # 单文件 JS 打包器（esbuild + Babel IE6/ES3 & ES5 + acorn 语法校验 + .reg 生成）
 │   ├── build-ios7.ts           # Windows/WSL/Linux 自举式 Theos IPA/DEB 构建入口
 │   └── package-ios.sh          # Theos 编译、ldid 伪签名与 IPA/DEB 打包脚本
 ├── src/
-│   ├── port/                   # 端口层：目录读写契约 (catalog.ts)、HTTP 共享契约 (sharing.ts)、传输契约 (transfer.ts)
-│   ├── core/                   # 核心层：共享会话编排 (album.ts)、照片校验复制用例 (transfer.ts)
-│   ├── shared/                 # 共享层：免密读写路由与页面渲染 (gallery.ts)、Base64/媒体工具 (media.ts)、网段校验 (pairing.ts)
-│   ├── adapter/                # 适配器层：WSH 文件夹共享 (folder_share.ts)、iOS 7 相册读写 (mobile_album.ts)、Node 服务等
+│   ├── port/                   # 端口层：file-port.ts、http-port.ts
+│   ├── core/                   # 核心层：共享路由 (router.ts)、会话编排 (album.ts)、照片校验复制用例 (transfer.ts)
+│   ├── shared/                 # 共享层：页面渲染 (gallery.ts)、Base64/媒体工具 (media.ts)、网段校验 (pairing.ts)
+│   ├── adapter/                # 适配器层：按 node、activex、cocoa 分离文件与 HTTP 实现，另有 Node 配对及 SFTP
 │   ├── host/                   # 宿主入口层（严格仅 4 个文件：node.ts、ios7.ts、wsh.ts、wsh_legacy.js）
 │   └── native/                 # iOS 7 Objective-C 原生控制面 (Transfer.app) 与执行面 (jsc_daemon)
 └── tests/                      # 架构约束校验、Node 读写集成测试与 iOS 7/WSH 双沙箱端到端测试
@@ -73,11 +90,11 @@ windows11-ios7-transfer/
 
 ### 2. 单文件 JS 打包设计（参考 `rarnhe/faci-not-fancy`）
 
-`script/build.ts` 将 TypeScript 模块与 `assets/index.html` 完整打包进单一 `.js` 文件，`dist/` 下**不生成任何子目录，且仅输出两个 `.js` 文件**：
+`build.ts` 将 TypeScript 模块与 `assets/index.html` 完整打包进单一 `.js` 文件，`dist/` 下**不生成任何子目录，且仅输出两个 `.js` 文件**：
 
 1. **资源内嵌**：将 `assets/index.html`（经 `acorn` ES5 静态语法校验）编码为 4KB 分块 Base64 数组（`transferHtmlBase64`）注入脚本头部，运行时按需纯 ES3 UTF-8 解码，无需依赖外部 HTML 文件。
 2. **`dist/transfer_cscript.js`（Windows WSH 纯 ASCII ES3）**：拼接 `src/host/wsh_legacy.js` 兼容层后，由 `esbuild` 静态链接模块，再经 Babel（`@babel/preset-env` `ie: 6` + 保留字属性转换 + 正则字面量转 `new RegExp(...)` + 启动期正则预校验 + 非 ASCII 转 `\uXXXX`）降级，最后通过 `acorn`（`ecmaVersion: 3, allowReserved: false`）严格校验。
-3. **`dist/transfer_ios7.js`（iOS 7 JSC ES5.1）**：由 `esbuild` + TypeScript/Babel ES5 转译并通过 `acorn`（`ecmaVersion: 5`）校验。
+3. **`dist/transfer_ios7.js`（iOS 7 JSC ES5.1）**：由 `esbuild` + TypeScript ES5 转译并通过 `acorn`（`ecmaVersion: 5`）校验。
 
 ### 3. iOS 7 控制面与执行面解耦架构
 

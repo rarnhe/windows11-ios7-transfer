@@ -6,8 +6,8 @@ import { promisify } from 'node:util';
 import { parse } from 'acorn';
 import sharp from 'sharp';
 import yauzl from 'yauzl';
-import { config, list } from '../src/adapter/catalog.ts';
-import { build } from '../src/adapter/sharing.ts';
+import { config, list } from '../src/adapter/node-fs.ts';
+import { build } from '../src/adapter/node-http.ts';
 
 async function data(u: string): Promise<Buffer> {
   const r = await fetch(u);

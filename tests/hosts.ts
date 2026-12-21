@@ -4,7 +4,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import { parse } from 'acorn';
-import { validateClassicJScript } from '../script/build.ts';
+import { validateClassicJScript } from '../build.ts';
 
 function extractEmbeddedPayload(code: string, varName: string): Buffer {
   const re = new RegExp('var ' + varName + '=\\[([\\s\\S]*?)\\]\\.join\\(""\\);');
@@ -232,6 +232,7 @@ function makeMockFso(baseTempDir: string) {
   return {
     FolderExists: (p: string) => fs.existsSync(p) && fs.statSync(p).isDirectory(),
     FileExists: (p: string) => fs.existsSync(p) && fs.statSync(p).isFile(),
+    GetFile: () => ({ Attributes: 0 }),
     GetFolder: (p: string) => toFolder(p),
     GetParentFolderName: (p: string) => path.dirname(p),
     GetAbsolutePathName: (p: string) => path.resolve(p),
@@ -409,7 +410,7 @@ function testWshEs3Sandbox(sampleDir: string): void {
     });
     assert.equal(delResp.status, 200);
 
-    // 3. Real Windows WMI SAFEARRAY + hidden PowerShell live Read/Write server script check
+    // 3. WMI SAFEARRAY + no-argument .NET launcher from a different working directory
     const savedFiles = new Map<string, { content: string; bom: boolean }>();
     let launchedCmd = '';
     let launchedWindowStyle = -1;
@@ -426,9 +427,10 @@ function testWshEs3Sandbox(sampleDir: string): void {
         }
       );
 
-    const psCtx = makeEs3VmBase({
+    const launchCtx = makeEs3VmBase({
       WScript: {
-        Arguments: { length: 1, Item: () => sampleDir },
+        ScriptFullName: path.join(sampleDir, 'transfer_cscript.js'),
+        Arguments: { length: 0, Item: () => '' },
         Echo: (m: string) => {
           throw new Error(`Unexpected WScript.Echo: ${m}`);
         },
@@ -453,6 +455,11 @@ function testWshEs3Sandbox(sampleDir: string): void {
         if (name === 'Scripting.FileSystemObject') {
           return {
             ...fso,
+            GetTempName: () => 'session',
+            CreateFolder: () => {},
+            CreateTextFile: (name: string, overwrite: boolean, unicode: boolean) => ({
+              Write: (content: string) => savedFiles.set(name, {content, bom: unicode}), Close: () => {}
+            }),
             FolderExists: (p: string) => (p.includes('win11-ios7-share-') ? fs.existsSync(p) : fso.FolderExists(p)),
             FileExists: (p: string) => savedFiles.has(p) || fso.FileExists(p),
             OpenTextFile: (p: string) => ({
@@ -461,48 +468,14 @@ function testWshEs3Sandbox(sampleDir: string): void {
             })
           };
         }
-        if (name === 'ADODB.Stream') {
-          const state = { text: '', position: 0, type: 2 };
-          return {
-            get Type() {
-              return state.type;
-            },
-            set Type(v: number) {
-              state.type = v;
-            },
-            Charset: 'utf-8',
-            get Position() {
-              return state.position;
-            },
-            set Position(v: number) {
-              state.position = v;
-            },
-            Open: () => {},
-            Close: () => {},
-            WriteText: (t: string) => {
-              state.text = t;
-            },
-            CopyTo: (dest: any) => {
-              dest._copied = state.text;
-              dest._strippedBom = state.type === 1 && state.position === 3;
-            },
-            SaveToFile: function (p: string) {
-              const hasBom = (this as any)._strippedBom ? false : true;
-              savedFiles.set(p, { content: (this as any)._copied || state.text, bom: hasBom });
-            }
-          };
-        }
         if (name === 'WScript.Shell') {
           return {
             ExpandEnvironmentStrings: (s: string) => (s === '%TEMP%' ? tempWork : s),
             Run: (cmd: string, style: number) => {
               launchedCmd = cmd;
               launchedWindowStyle = style;
-              const match = /-File "([^"]+)"/.exec(cmd);
-              if (match) {
-                const workDir = match[1].replace(/[\\/][^\\/]+$/, '');
-                savedFiles.set(workDir + '\\ready.txt', { content: '8787|192.168.1.88', bom: false });
-              }
+              if (cmd.includes('csc.exe')) assert(cmd.includes('http.cs'));
+              else savedFiles.set(tempWork + '\\win11-ios7-share-session\\ready.txt', {content: '8787', bom: false});
               return 0;
             }
           };
@@ -521,19 +494,33 @@ function testWshEs3Sandbox(sampleDir: string): void {
       }
     });
 
-    vm.runInContext(code, psCtx);
+    vm.runInContext(code, launchCtx);
     assert.equal(launchedWindowStyle, 0);
-    assert(launchedCmd.includes('powershell.exe') && launchedCmd.includes('-WindowStyle Hidden'));
+    assert(launchedCmd.includes('http.exe'));
     assert.equal(shellExecutedUrl, 'http://192.168.1.88:8787/');
+    const config = [...savedFiles.entries()].find(([k]) => k.endsWith('config.txt'))![1];
+    assert.equal(config.content.split('\r\n')[1], sampleDir);
+    assert(config.bom);
+    assert(!code.includes('powershell.exe'));
+    assert(code.includes('TcpListener'));
 
-    const ps1Entry = [...savedFiles.entries()].find(([k]) => k.endsWith('server.ps1'));
-    const tplEntry = [...savedFiles.entries()].find(([k]) => k.endsWith('template.html'));
-    assert(ps1Entry && tplEntry);
-    assert.equal(ps1Entry[1].bom, true, 'server.ps1 must be saved with UTF-8 BOM for PowerShell 5.1');
-    assert.equal(tplEntry[1].bom, false, 'template.html must be saved without UTF-8 BOM');
-    assert(ps1Entry[1].content.includes('/api/upload'));
-    assert(ps1Entry[1].content.includes('/api/mkdir'));
-    assert(ps1Entry[1].content.includes('/api/delete'));
+    const frames = [
+      Buffer.from(sampleDir).toString('base64') + '|8787|127.0.0.1',
+      'R0VU|Lw==|127.0.0.1|'
+    ];
+    const replies: string[] = [];
+    const worker = makeEs3VmBase({
+      WScript: {
+        Arguments: {length: 1, Item: () => '--http-worker'},
+        StdIn: { ReadLine: () => frames.shift(), get AtEndOfStream() { return !frames.length; } },
+        StdOut: { WriteLine: (line: string) => replies.push(line) }
+      },
+      ActiveXObject: function () { return fso; },
+      Enumerator: makeStrictEnumeratorCtor()
+    });
+    vm.runInContext(code, worker);
+    assert.equal(replies[0], 'READY');
+    assert(Buffer.from(replies[1].split('|')[3], 'base64').toString().includes('btn-upload'));
   } finally {
     fs.rmSync(tempWork, { recursive: true, force: true });
   }

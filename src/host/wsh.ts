@@ -1,15 +1,15 @@
-import type { HostStartOptions, HostStatus } from '../port/sharing.ts';
+import type { HostStartOptions, HostStatus } from '../port/http-port.ts';
 import { openAlbum, startShareSession, type ActiveShareSession } from '../core/album.ts';
 import {
   createWshBridgeServer,
   createWshBrowser,
-  createWshCatalog,
   createWshLog,
+  runHttpWorker,
   isWshBridgeAvailable,
-  resolveWshFolderArgument,
   startWshBackgroundShare,
   stopWshBackgroundShare
-} from '../adapter/folder_share.ts';
+} from '../adapter/activex-http.ts';
+import { createWshCatalog, resolveWshFolderArgument } from '../adapter/activex-fs.ts';
 import { isValidShareUrl } from '../shared/pairing.ts';
 
 declare const __wshSkipAutoRun: boolean | undefined;
@@ -37,8 +37,6 @@ export function start(opts?: HostStartOptions): HostStatus {
     return { running: false, url: '', port: 0, count: 0, rootDir: '' };
   }
 
-  stop(port);
-
   if (!rawTarget) {
     browser.report('Usage: wscript //nologo //E:JScript "dist\\transfer_cscript.js" "<folder-path>" (HTTP share path missing)');
     return { running: false, url: '', port: 0, count: 0, rootDir: '' };
@@ -55,6 +53,7 @@ export function start(opts?: HostStartOptions): HostStatus {
     return { running: false, url: '', port: 0, count: 0, rootDir: '' };
   }
 
+  stop(port);
   var openBrowser = typeof options.openBrowser === 'boolean' ? options.openBrowser : true;
   var catalog = createWshCatalog(folderPath, options.title);
 
@@ -81,7 +80,7 @@ export function start(opts?: HostStartOptions): HostStatus {
     };
   }
 
-  var started = startWshBackgroundShare(catalog, port, browser);
+  var started = startWshBackgroundShare(catalog, port, browser, openBrowser);
   return {
     running: true,
     url: started.url,
@@ -105,6 +104,18 @@ export function run(opts?: HostStartOptions): HostStatus {
   g.TransferHost = hostApi;
   g.GalleryHost = hostApi;
   if (typeof __wshSkipAutoRun === 'undefined' || !__wshSkipAutoRun) {
-    run();
+    var browser = createWshBrowser();
+    try {
+      if (browser.address() === '--http-worker') {
+        runHttpWorker(function (root, port, server) {
+          startShareSession({ hostKind: 'wsh', catalog: createWshCatalog(root), server: server },
+            { port: port, openBrowser: false });
+        });
+      } else {
+        run();
+      }
+    } catch (error) {
+      browser.report('LAN HTTP server failed: ' + String(error));
+    }
   }
 })();

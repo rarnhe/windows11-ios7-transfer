@@ -13,6 +13,7 @@
     "esModuleInterop": true
   },
   "include": [
+    "build.ts",
     "src/**/*.ts",
     "tests/**/*.ts",
     "script/**/*.ts"

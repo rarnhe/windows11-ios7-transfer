@@ -1,0 +1,41 @@
+name: TypeScript dual-track tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths-ignore: ['test_report.md']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - name: Initialize failure report
+        run: |
+          node -e "require('node:fs').writeFileSync('test_report.md','# Test report\n\nFAIL: setup or test did not complete.\n')"
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - name: Upload standalone scripts
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: transfer-standalone
+          path: |
+            dist/transfer_cscript.js
+            dist/transfer_ios7.js
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-report-${{ matrix.os }}
+          path: test_report.md
+          if-no-files-found: error

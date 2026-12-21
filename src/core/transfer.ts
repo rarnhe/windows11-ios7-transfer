@@ -1,4 +1,4 @@
-import type { Destination, FileDetails, LocalFiles, PhotoSource, SyncResult } from '../port/transfer.ts';
+import type { Destination, FileDetails, LocalFiles, PhotoSource, SyncResult } from '../port/file-port.ts';
 
 export async function copyPhotos(
   api: Destination,

@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -37,14 +37,8 @@ async function run(): Promise<void> {
     // 3. Single-file iOS 7 JSC (ES5) and Windows WSH (ES3) host sandbox Read/Write tests
     runTsTest('tests/hosts.ts', env);
 
-    if (process.platform === 'win32') {
-      const result = spawnSync('cscript.exe', ['//nologo', '//E:JScript', 'dist/transfer_cscript.js'], {
-        encoding: 'utf8'
-      });
-      if (result.status !== 2 || !result.stdout.includes('HTTP')) {
-        throw new Error('cscript smoke test failed');
-      }
-    }
+    runTsTest('tests/launch.ts', env);
+    if (process.platform === 'win32') runTsTest('tests/windows.ts', env);
 
     // 4. Final dist/ cleanliness assertion: zero subdirectories and only 2 .js files
     const distEntries = fs.readdirSync(path.resolve(process.cwd(), 'dist'), { withFileTypes: true });

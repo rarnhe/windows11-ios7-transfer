@@ -6,10 +6,10 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import ssh2 from 'ssh2';
 const { utils } = ssh2;
-import type { LanInterface } from '../port/catalog.ts';
-import type { SyncTarget } from '../port/transfer.ts';
+import type { LanInterface } from '../port/file-port.ts';
+import type { SyncTarget } from '../port/file-port.ts';
 import { isSameLanSubnet, isValidHostKeyLine } from '../shared/pairing.ts';
-import { state, wifi } from './catalog.ts';
+import { state, wifi } from './node-fs.ts';
 
 function getKeyBox(): string {
   const base = process.env.LOCALAPPDATA || os.homedir();
@@ -68,7 +68,7 @@ export async function runPairCli(argv: string[] = process.argv.slice(2)): Promis
     throw new Error('请先运行 npm run pair -- init');
   }
   const target = device(host, Number(port), fs.readFileSync(keypath, 'utf8'), wifi());
-  const { connect, remoteAPI } = await import('./transfer.ts');
+  const { connect, remoteAPI } = await import('./node-transfer.ts');
   const link = await connect(target, fs.readFileSync(pem));
   try {
     const root = await remoteAPI(link.sftp).stat('/Pictures');

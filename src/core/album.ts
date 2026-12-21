@@ -1,6 +1,7 @@
-import type { CatalogPort, HostKind } from '../port/catalog.ts';
-import type { AlbumHost, BrowserLaunchPort, LogPort, ShareServerPort } from '../port/sharing.ts';
-import { createSimpleShareRouter, getEmbeddedIndexTemplate } from '../shared/gallery.ts';
+import type { CatalogPort, HostKind } from '../port/file-port.ts';
+import type { AlbumHost, BrowserLaunchPort, LogPort, ShareServerPort } from '../port/http-port.ts';
+import { createSimpleShareRouter } from './router.ts';
+import { getEmbeddedIndexTemplate } from '../shared/gallery.ts';
 import { isValidShareUrl } from '../shared/pairing.ts';
 
 export function openAlbum(host: AlbumHost): void {

@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
-import type { AlbumConfig, CatalogPort, LanInterface, SharedItem, WriteChunkResult } from '../port/catalog.ts';
+import type { AlbumConfig, CatalogPort, LanInterface, SharedItem, WriteChunkResult } from '../port/file-port.ts';
 import {
   classifyMediaKind,
   getBaseName,
@@ -41,6 +41,8 @@ export const config: AlbumConfig = fs.existsSync(configPath)
   ? JSON.parse(fs.readFileSync(configPath, 'utf8'))
   : { source: process.cwd(), port: 8787, title: 'Album' };
 
+if (!process.env.GALLERY_CONFIG) config.source = getAssetPath('');
+
 export const state: string = process.env.GALLERY_STATE || path.join(projectRoot, 'state');
 fs.mkdirSync(state, { recursive: true });
 
@@ -49,6 +51,7 @@ export function getAssetPath(fileName: string): string {
 }
 
 export function wifi(): LanInterface {
+  if (process.env.TRANSFER_LOOPBACK === '1') return { address: '127.0.0.1', netmask: '255.0.0.0' };
   const ifaces = os.networkInterfaces();
   if (config.adapter) {
     const listIf = ifaces[config.adapter];

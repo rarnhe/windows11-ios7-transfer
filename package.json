@@ -8,11 +8,11 @@
     "node": ">=22.18.0"
   },
   "scripts": {
-    "build": "node script/build.ts",
+    "build": "node build.ts",
     "build:ios7": "node script/build-ios7.ts",
     "typecheck": "tsc --noEmit",
-    "test": "npm run typecheck && npm run build && node tests/ci.ts",
-    "start": "node src/host/node.ts serve",
+    "test": "node tests/report.ts",
+    "start": "node src/host/node.ts",
     "control": "node src/host/node.ts",
     "sync": "node src/host/node.ts sync",
     "pair": "node src/host/node.ts pair"

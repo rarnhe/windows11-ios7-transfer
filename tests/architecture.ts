@@ -24,8 +24,8 @@ import {
 import { isSameLanSubnet, isValidHostKeyLine, isValidShareUrl } from '../src/shared/pairing.ts';
 import { openAlbum } from '../src/core/album.ts';
 import { copyPhotos } from '../src/core/transfer.ts';
-import { clientKey, device } from '../src/adapter/pairing.ts';
-import { lowerClassicJScript, validateClassicJScript } from '../script/build.ts';
+import { clientKey, device } from '../src/adapter/node-pairing.ts';
+import { lowerClassicJScript, validateClassicJScript } from '../build.ts';
 import ssh2 from 'ssh2';
 const { utils } = ssh2;
 
@@ -66,6 +66,10 @@ function testHexagonalAndAssetDistLayout(): void {
     }
   }
 
+  assert.deepEqual(fs.readdirSync(path.join(srcRoot, 'port')).sort(), ['file-port.ts', 'http-port.ts']);
+  for (const platform of ['activex', 'cocoa', 'node']) {
+    for (const api of ['fs', 'http']) assert(fs.existsSync(path.join(srcRoot, 'adapter', platform + '-' + api + '.ts')));
+  }
   const hostEntries = fs.readdirSync(path.join(srcRoot, 'host'), { withFileTypes: true });
   for (const e of hostEntries) {
     assert(!e.isDirectory(), `Nested subfolder forbidden in src/host/: ${e.name}`);

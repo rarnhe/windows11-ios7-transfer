@@ -1,4 +1,4 @@
-import type { LanInterface } from '../port/catalog.ts';
+import type { LanInterface } from '../port/file-port.ts';
 
 export function isPrivateLanIpv4(ip: string): boolean {
   return /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip);
@@ -53,4 +53,17 @@ export function isRateLimited(timestamps: number[], nowMs: number, windowMs = 12
     limited: recent.length >= maxAttempts,
     recent: recent
   };
+}
+
+function normalizeRemoteIp(raw: string | undefined): string {
+  if (!raw) return '';
+  if (raw.slice(0, 7) === '::ffff:') return raw.slice(7);
+  return raw;
+}
+
+export function isTrustedLanClient(rawIp: string | undefined, nic: LanInterface): boolean {
+  const ip = normalizeRemoteIp(rawIp);
+  if (!ip) return false;
+  if (ip === '127.0.0.1' || ip === '::1') return true;
+  return isSameLanSubnet(ip, nic) || isPrivateLanIpv4(ip);
 }

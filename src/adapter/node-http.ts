@@ -5,7 +5,7 @@ import { pipeline } from 'node:stream';
 import yazl from 'yazl';
 const { ZipFile } = yazl;
 import QR from 'qrcode';
-import type { LanInterface, SharedItem } from '../port/catalog.ts';
+import type { LanInterface, SharedItem } from '../port/file-port.ts';
 import {
   buildSharePayload,
   escapeHtml,
@@ -19,8 +19,8 @@ import {
   sanitizeRelPath,
   sanitizeUploadFileName
 } from '../shared/media.ts';
-import { isPrivateLanIpv4, isSameLanSubnet } from '../shared/pairing.ts';
-import { config, getAssetPath, image, list, listFolders, resolveSafeSubdir, state, wifi } from './catalog.ts';
+import { isTrustedLanClient } from '../shared/pairing.ts';
+import { config, getAssetPath, image, list, listFolders, resolveSafeSubdir, state, wifi } from './node-fs.ts';
 
 const HTML_MIME = 'text/html; charset=utf-8';
 const JSON_MIME = 'application/json; charset=utf-8';
@@ -36,19 +36,6 @@ function loadIndexTemplate(): string {
     return fs.readFileSync(diskPath, 'utf8');
   }
   return getEmbeddedIndexTemplate();
-}
-
-function normalizeRemoteIp(raw: string | undefined): string {
-  if (!raw) return '';
-  if (raw.startsWith('::ffff:')) return raw.slice(7);
-  return raw;
-}
-
-function isTrustedLanClient(rawIp: string | undefined, nic: LanInterface): boolean {
-  const ip = normalizeRemoteIp(rawIp);
-  if (!ip) return false;
-  if (ip === '127.0.0.1' || ip === '::1') return true;
-  return isSameLanSubnet(ip, nic) || isPrivateLanIpv4(ip);
 }
 
 export interface BuildServerOptions {

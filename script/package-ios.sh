@@ -109,7 +109,7 @@ if [ ! -d "$project/src/native" ]; then
 fi
 
 if [ ! -f "$project/dist/transfer_ios7.js" ]; then
-  echo "Error: missing $project/dist/transfer_ios7.js (run script/build.ts first)" >&2
+  echo "Error: missing $project/dist/transfer_ios7.js (run build.ts first)" >&2
   exit 1
 fi
 

@@ -3,10 +3,10 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { config, state, wifi, list, image } from '../adapter/catalog.ts';
-import { build, startServer } from '../adapter/sharing.ts';
-import { runPairCli } from '../adapter/pairing.ts';
-import { connect, digest, remoteAPI, runSyncCli, transfer } from '../adapter/transfer.ts';
+import { config, state, wifi, list, image, getAssetPath } from '../adapter/node-fs.ts';
+import { build, startServer } from '../adapter/node-http.ts';
+import { runPairCli } from '../adapter/node-pairing.ts';
+import { connect, digest, remoteAPI, runSyncCli, transfer } from '../adapter/node-transfer.ts';
 
 const currentFile = fileURLToPath(import.meta.url);
 const currentDir = path.dirname(currentFile);
@@ -39,6 +39,7 @@ export async function stopDaemon(): Promise<void> {
 }
 
 function openInBrowser(url: string): void {
+  if (process.env.TRANSFER_NO_BROWSER === '1') return;
   try {
     if (process.platform === 'win32') {
       spawn('cmd.exe', ['/c', 'start', '', url], { detached: true, windowsHide: true, stdio: 'ignore' }).unref();
@@ -90,7 +91,7 @@ export async function serveFolder(folderArg: string, port: number = config.port)
   });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
-    server.listen(port, '0.0.0.0', () => resolve());
+    server.listen(port, nic.address === '127.0.0.1' ? nic.address : '0.0.0.0', () => resolve());
   });
   const addr = server.address() as { port: number };
   const activeUrl = `http://${nic.address}:${addr.port}/`;
@@ -128,9 +129,9 @@ export async function runControl(argv: string[] = process.argv.slice(2)): Promis
     console.log('Prepared', items.length, 'files', wifi().address);
     return;
   }
-  if (cmd && cmd !== 'start') {
+  if (cmd !== 'start') {
     const portArg = argv[1] ? Number(argv[1]) : config.port;
-    await serveFolder(cmd, Number.isFinite(portArg) && portArg > 0 ? portArg : config.port);
+    await serveFolder(cmd || getAssetPath(''), Number.isFinite(portArg) && portArg > 0 ? portArg : config.port);
     return;
   }
   await startDaemon();

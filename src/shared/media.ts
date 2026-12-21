@@ -1,4 +1,4 @@
-import type { MediaKind } from '../port/catalog.ts';
+import type { MediaKind } from '../port/file-port.ts';
 
 export function trimStr(s: string): string {
   return String(s).replace(/^\s+|\s+$/g, '');

@@ -1,13 +1,14 @@
-import type { HostStartOptions, HostStatus } from '../port/sharing.ts';
+import type { HostStartOptions, HostStatus } from '../port/http-port.ts';
 import { openAlbum, startShareSession, type ActiveShareSession } from '../core/album.ts';
 import {
   createIos7Browser,
-  createIos7Catalog,
+
   createIos7Log,
   createIos7Server,
   createIos7Timers,
   isUserToggleLaunch
-} from '../adapter/mobile_album.ts';
+} from '../adapter/cocoa-http.ts';
+import { createIos7Catalog } from '../adapter/cocoa-fs.ts';
 
 var DEFAULT_ROOT = '/var/mobile/Media/DCIM';
 var DEFAULT_PORT = 8787;
