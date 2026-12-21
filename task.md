@@ -7,7 +7,7 @@
 
 ## 一、目标目录结构与六边形架构分层
 
-遵循**六边形架构（Hexagonal Architecture）**，在 `src/` 下按职责分为 `adapter`、`port`、`shared`、`host` 四个一级分类目录，**不再嵌套更深层子文件夹**；文件按**业务功能**命名，而非技术实现名称。
+遵循**六边形架构（Hexagonal Architecture）**，在 `src/` 下按职责分为 `adapter`、`port`、`shared`、`host` 、`core`五个一级分类目录，**不再嵌套更深层子文件夹**；文件按**业务功能**命名，而非技术实现名称。src/*.ts请审视后改名后放置进入一级分类目录。
 
 ```text
 windows11-ios7-transfer/
@@ -18,7 +18,7 @@ windows11-ios7-transfer/
 │   ├── host_ios7.js            # iOS 7 JSC 可执行的 ES5 脚本
 │   ├── host_cscript.js         # Windows cscript 可执行的 ES3 脚本（无 Node 依赖）
 │   └── *.ipa                   # iPad Air (iOS 7, arm64) 越狱可用 IPA（及配套 Daemon 产物）
-├── native/                     # iOS 7 Objective-C 原生壳与守护进程源码（独立于 src/）
+├── ios7/                     # iOS 7 Objective-C 原生壳与守护进程源码（独立于 src/）
 │   ├── toggle/                 # JSCToggle.app（桌面开关，控制面）
 │   └── daemon/                 # jsc_daemon（LaunchDaemon，执行面）+ plist
 ├── script/                     # 根目录独立构建脚本文件夹
@@ -28,6 +28,7 @@ windows11-ios7-transfer/
 │   ├── adapter/                # 适配器层：外部 I/O、HTTP 服务、SSH/文件传输、相册存储等具体实现
 │   ├── port/                   # 端口层：输入/输出接口契约（相册、传输、宿主能力等）
 │   ├── shared/                 # 共享层：领域模型、纯业务逻辑、通用工具（对应原需求中的 shhared）
+│   ├── core/                   # 核心功能
 │   └── host/                   # 宿主入口层（严格仅保留以下 4 个文件）
 │       ├── node.ts             # Node.js 宿主入口
 │       ├── ios7.ts             # iOS 7 JavaScriptCore 宿主入口
@@ -56,19 +57,7 @@ windows11-ios7-transfer/
 
 当前 `feat/transfer-files` 分支已有文件与目标结构的对应关系：
 
-| 现有路径 | 目标路径 / 处理方式 | 说明 |
-| --- | --- | --- |
-| `src/transfer/copy-ports.ts` | `src/port/transfer.ts` | 传输端口定义 |
-| `src/browsing/open-album.ts` | `src/port/album.ts` + `src/shared/album.ts` | 拆分宿主端口契约与共享逻辑 |
-| `src/photos/photos.ts` | `src/adapter/photos.ts`（或拆分端口至 `src/port/photos.ts`） | 相册数据读取适配 |
-| `src/browsing/server.ts`, `control.ts` | `src/adapter/gallery-server.ts`, `src/adapter/gallery-control.ts` | 浏览服务与控制适配器 |
-| `src/transfer/copy-photos.ts`, `pair.ts`, `sync.ts` | `src/adapter/transfer.ts`, `src/adapter/pair.ts`, `src/adapter/sync.ts` | 传输与配对适配器 |
-| `src/host/node.ts`, `ios7.ts`, `wsh.ts`, `wsh_legacy.js` | 保留在 `src/host/` | 更新内部 import 路径 |
-| `src/host/ios7-legacy.js` | **移除** | 由 `build.ts` 或 `ios7.ts` 统一处理，确保 `host/` 仅 4 个文件 |
-| `src/native/*` | 迁移至 `native/` | 重构为 `JSCToggle.app` + `jsc_daemon` 双模块 |
-| `assets/album.html`, `login.html` | 保持在 `assets/` | 已符合要求 |
-| `tests/*` | 保持在 `tests/` | 更新 import 路径与构建产物名校验 |
-| `script/build.ts`, `script/build-ios7.ts` | 保持在 `script/` | 调整产物名为 `dist/host_ios7.js`、`dist/host_cscript.js` 与 `dist/*.ipa` |
+tests文件夹请按需增加
 
 ---
 
