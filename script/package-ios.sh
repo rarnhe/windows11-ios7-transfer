@@ -2,8 +2,106 @@
 set -euo pipefail
 
 project=$1
+cache_dir="$project/.theos-cache"
 export THEOS="${THEOS:-$HOME/theos}"
+mkdir -p "$HOME/.local/bin" "$HOME/.local/lib"
+
+# In WSL2 NAT mode, inherited 127.0.0.1 / localhost proxy variables point to WSL itself rather than Windows
+if grep -qiE "microsoft|wsl" /proc/sys/kernel/osrelease 2>/dev/null; then
+  for pvar in http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY; do
+    pval="${!pvar:-}"
+    if [[ "$pval" == *"127.0.0.1"* ]] || [[ "$pval" == *"localhost"* ]]; then
+      unset "$pvar" || true
+    fi
+  done
+fi
+
+# Ubuntu 22.04 / 24.04 WSL2 compatibility shim: prebuilt libLLVM-10.so requires libtinfo.so.5 (NCURSES_TINFO_5.0.19991023)
+if ! ldconfig -p 2>/dev/null | grep -q "libtinfo\.so\.5" && [ ! -s "$HOME/.local/lib/libtinfo.so.5" ]; then
+  tinfo_tmp=$(mktemp -d)
+  cat > "$tinfo_tmp/tinfo5.c" << 'CEOF'
+int setupterm(const char *term, int filedes, int *errret) { (void)term; (void)filedes; if (errret) *errret = 1; return 0; }
+int tigetnum(const char *capname) { (void)capname; return 8; }
+void *set_curterm(void *nterm) { return nterm; }
+int del_curterm(void *oterm) { (void)oterm; return 0; }
+CEOF
+  cat > "$tinfo_tmp/tinfo5.map" << 'MEOF'
+NCURSES_TINFO_5.0.19991023 {
+  global:
+    setupterm;
+    tigetnum;
+    set_curterm;
+    del_curterm;
+  local:
+    *;
+};
+MEOF
+  sys_cc=""
+  for cand in /usr/bin/gcc /usr/bin/cc /usr/bin/clang; do
+    if [ -x "$cand" ]; then sys_cc="$cand"; break; fi
+  done
+  if [ -n "$sys_cc" ]; then
+    PATH="/usr/bin:/bin" "$sys_cc" -B/usr/bin -shared -fPIC -O2 "$tinfo_tmp/tinfo5.c" \
+      -Wl,--version-script="$tinfo_tmp/tinfo5.map" \
+      -Wl,-soname,libtinfo.so.5 \
+      -o "$HOME/.local/lib/libtinfo.so.5"
+  fi
+  rm -rf "$tinfo_tmp"
+fi
+export LD_LIBRARY_PATH="$HOME/.local/lib:${LD_LIBRARY_PATH:-}"
 export PATH="$HOME/.local/bin:$THEOS/toolchain/linux/iphone/bin:$PATH"
+
+extract_strip_top() {
+  local archive=$1
+  local dest=$2
+  mkdir -p "$dest"
+  tar -xzf "$archive" -C "$dest" --strip-components=1
+}
+
+# 1. Auto-bootstrap Theos core & vendor submodules from host cache if missing
+if [ ! -f "$THEOS/makefiles/common.mk" ] || [ ! -d "$THEOS/vendor/include" ] || [ ! -d "$THEOS/vendor/lib" ]; then
+  echo "[theos] Installing Theos into $THEOS..."
+  mkdir -p "$THEOS"
+  extract_strip_top "$cache_dir/theos-master.tar.gz" "$THEOS"
+  extract_strip_top "$cache_dir/theos-headers.tar.gz" "$THEOS/vendor/include"
+  extract_strip_top "$cache_dir/theos-lib.tar.gz" "$THEOS/vendor/lib"
+  extract_strip_top "$cache_dir/theos-logos.tar.gz" "$THEOS/vendor/logos"
+  extract_strip_top "$cache_dir/theos-nic.tar.gz" "$THEOS/vendor/nic"
+  extract_strip_top "$cache_dir/theos-dm.pl.tar.gz" "$THEOS/vendor/dm.pl"
+fi
+mkdir -p "$THEOS/vendor/include/.git" "$THEOS/vendor/lib/.git"
+
+# 2. Auto-bootstrap iPhoneOS11.4.sdk (clean arm64 device TBDs + supports deployment target iOS 7.0)
+if [ ! -d "$THEOS/sdks/iPhoneOS11.4.sdk/System/Library/Frameworks/JavaScriptCore.framework" ]; then
+  echo "[theos] Installing iPhoneOS11.4.sdk..."
+  mkdir -p "$THEOS/sdks"
+  tar -xJf "$cache_dir/iPhoneOS11.4.sdk.tar.xz" -C "$THEOS/sdks"
+fi
+
+# 3. Auto-bootstrap Linux iOS arm64 Clang/ld64 toolchain
+if [ "$(uname -s)" = "Linux" ]; then
+  if [ ! -x "$THEOS/toolchain/linux/iphone/bin/arm64-apple-darwin14-ld" ] && [ ! -x "$THEOS/toolchain/linux/iphone/bin/ld" ]; then
+    echo "[theos] Installing Linux iOS arm64 Clang toolchain..."
+    mkdir -p "$THEOS/toolchain"
+    tar --lzma -xf "$cache_dir/linux-ios-arm64e-clang-toolchain.tar.lzma" -C "$THEOS/toolchain"
+    if [ -d "$THEOS/toolchain/ios-arm64e-clang-toolchain" ] && [ ! -d "$THEOS/toolchain/linux/iphone" ]; then
+      mkdir -p "$THEOS/toolchain/linux"
+      mv "$THEOS/toolchain/ios-arm64e-clang-toolchain" "$THEOS/toolchain/linux/iphone"
+    fi
+  fi
+fi
+
+# 4. Auto-bootstrap ldid ad-hoc Mach-O code signer
+if ! command -v ldid >/dev/null 2>&1; then
+  arch=$(uname -m)
+  ldid_src="$cache_dir/ldid_linux_x86_64"
+  if [ "$arch" = "aarch64" ] || [ "$arch" = "arm64" ]; then
+    ldid_src="$cache_dir/ldid_linux_aarch64"
+  fi
+  echo "[theos] Installing ldid into $HOME/.local/bin/ldid..."
+  cp "$ldid_src" "$HOME/.local/bin/ldid"
+  chmod 0755 "$HOME/.local/bin/ldid"
+fi
 
 if [ ! -d "$project/src/native" ]; then
   echo "Error: missing native source directory at $project/src/native" >&2
@@ -21,8 +119,11 @@ trap 'rm -rf -- "$work"' EXIT
 cp -R "$project/src/native/." "$work/"
 cd "$work"
 
+# Strip any CRLF line endings from Windows git checkouts so GNU Make & plists never fail
+find "$work" -type f \( -name "Makefile" -o -name "*.mk" -o -name "*.m" -o -name "*.h" -o -name "*.plist" -o -name "*.sh" \) -exec sed -i 's/\r$//' {} +
+
 mkdir -p includes
-ln -sfn "$THEOS/sdks/iPhoneOS9.3.sdk/System/Library/Frameworks/JavaScriptCore.framework/Headers" includes/JavaScriptCore
+ln -sfn "$THEOS/sdks/iPhoneOS11.4.sdk/System/Library/Frameworks/JavaScriptCore.framework/Headers" includes/JavaScriptCore
 
 make FINALPACKAGE=1 all
 
@@ -39,45 +140,31 @@ if [ -z "$daemon_bin" ] || [ ! -f "$daemon_bin" ]; then
   exit 1
 fi
 
-mkdir -p Payload
-cp -R "$app" Payload/
-cp -R Resources/. Payload/Transfer.app/
-chmod 0755 Payload/Transfer.app/Transfer
-ldid -S Payload/Transfer.app/Transfer
+# Stage daemon deployment bundle inside $work (never create subdirectories inside $project/dist!)
+daemon_stage="$work/daemon-stage"
+mkdir -p "$daemon_stage"
 
-mkdir -p "$project/dist"
-rm -f "$project/dist/Transfer.ipa"
+cp "$daemon_bin" "$daemon_stage/jsc_daemon"
+chmod 0755 "$daemon_stage/jsc_daemon"
+ldid -S "$daemon_stage/jsc_daemon"
 
-if command -v zip >/dev/null 2>&1; then
-  zip -qry "$work/Transfer.ipa" Payload
-else
-  python3 -m zipfile -c "$work/Transfer.ipa" Payload
-fi
-cp "$work/Transfer.ipa" "$project/dist/Transfer.ipa"
+cp "$work/com.local.jscdaemon.plist" "$daemon_stage/com.local.jscdaemon.plist"
+chmod 0644 "$daemon_stage/com.local.jscdaemon.plist"
 
-# Assemble dist/ios7-daemon deployment bundle for jailbroken iOS 7 (SSH / dpkg)
-daemon_out="$project/dist/ios7-daemon"
-rm -rf "$daemon_out"
-mkdir -p "$daemon_out"
+cp "$project/dist/transfer_ios7.js" "$daemon_stage/main.js"
+chmod 0644 "$daemon_stage/main.js"
 
-cp "$daemon_bin" "$daemon_out/jsc_daemon"
-chmod 0755 "$daemon_out/jsc_daemon"
-ldid -S "$daemon_out/jsc_daemon"
-
-cp "$work/com.local.jscdaemon.plist" "$daemon_out/com.local.jscdaemon.plist"
-chmod 0644 "$daemon_out/com.local.jscdaemon.plist"
-
-cp -R Payload/Transfer.app "$daemon_out/Transfer.app"
-chmod 0755 "$daemon_out/Transfer.app/Transfer"
-
-cp "$project/dist/transfer_ios7.js" "$daemon_out/main.js"
-chmod 0644 "$daemon_out/main.js"
-
-cat > "$daemon_out/install.sh" << 'EOF'
+cat > "$daemon_stage/install.sh" << 'EOF'
 #!/bin/sh
 set -eu
 
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+APP_SRC="$DIR/../Transfer.app"
+if [ -d "$DIR/Transfer.app" ]; then
+  APP_SRC="$DIR/Transfer.app"
+elif [ -f "$DIR/../Transfer" ]; then
+  APP_SRC=$(CDPATH= cd -- "$DIR/.." && pwd)
+fi
 
 echo "[1/5] Installing /usr/local/bin/jsc_daemon..."
 mkdir -p /usr/local/bin
@@ -95,11 +182,13 @@ chown -R mobile:mobile /var/mobile/JSCTools 2>/dev/null || true
 chmod 0755 /var/mobile/JSCTools
 chmod 0644 /var/mobile/JSCTools/main.js /var/mobile/JSCTools/.state
 
-echo "[3/5] Installing /Applications/Transfer.app..."
-rm -rf /Applications/Transfer.app
-cp -R "$DIR/Transfer.app" /Applications/Transfer.app
-chown -R root:wheel /Applications/Transfer.app 2>/dev/null || true
-chmod 0755 /Applications/Transfer.app /Applications/Transfer.app/Transfer
+if [ -d "$APP_SRC" ] && [ "$APP_SRC" != "/Applications/Transfer.app" ]; then
+  echo "[3/5] Installing /Applications/Transfer.app..."
+  rm -rf /Applications/Transfer.app
+  cp -R "$APP_SRC" /Applications/Transfer.app
+  chown -R root:wheel /Applications/Transfer.app 2>/dev/null || true
+  chmod 0755 /Applications/Transfer.app /Applications/Transfer.app/Transfer
+fi
 
 echo "[4/5] Installing LaunchDaemon /Library/LaunchDaemons/com.local.jscdaemon.plist..."
 mkdir -p /Library/LaunchDaemons
@@ -119,9 +208,29 @@ fi
 
 echo "Transfer.app + jsc_daemon installed successfully."
 EOF
-chmod 0755 "$daemon_out/install.sh"
+chmod 0755 "$daemon_stage/install.sh"
 
-# Build iOS 7 Cydia-compatible .deb (gzip compression for older iOS dpkg)
+# Assemble Payload/Transfer.app (also embedding daemon/ inside Transfer.app so Transfer.ipa is 100% self-contained)
+mkdir -p Payload
+cp -R "$app" Payload/
+rm -rf Payload/Transfer.app/*.dSYM
+cp -R Resources/. Payload/Transfer.app/
+mkdir -p Payload/Transfer.app/daemon
+cp "$daemon_stage/jsc_daemon" "$daemon_stage/com.local.jscdaemon.plist" "$daemon_stage/main.js" "$daemon_stage/install.sh" Payload/Transfer.app/daemon/
+chmod 0755 Payload/Transfer.app/Transfer Payload/Transfer.app/daemon/jsc_daemon Payload/Transfer.app/daemon/install.sh
+ldid -S Payload/Transfer.app/Transfer
+
+mkdir -p "$project/dist"
+rm -rf "$project/dist/ios7-daemon" "$project/dist/reg" "$project/dist/Transfer.ipa"
+
+if command -v zip >/dev/null 2>&1; then
+  zip -qry "$work/Transfer.ipa" Payload
+else
+  python3 -m zipfile -c "$work/Transfer.ipa" Payload
+fi
+cp "$work/Transfer.ipa" "$project/dist/Transfer.ipa"
+
+# Build flat iOS 7 Cydia-compatible .deb directly in dist/ (no subdirectories in dist/)
 if command -v dpkg-deb >/dev/null 2>&1; then
   debroot="$work/debroot"
   mkdir -p \
@@ -131,20 +240,23 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     "$debroot/Library/LaunchDaemons" \
     "$debroot/var/mobile/JSCTools"
 
-  cp -R "$daemon_out/Transfer.app" "$debroot/Applications/Transfer.app"
-  cp "$daemon_out/jsc_daemon" "$debroot/usr/local/bin/jsc_daemon"
-  cp "$daemon_out/com.local.jscdaemon.plist" "$debroot/Library/LaunchDaemons/com.local.jscdaemon.plist"
-  cp "$daemon_out/main.js" "$debroot/var/mobile/JSCTools/main.js"
+  cp -R "$app" "$debroot/Applications/Transfer.app"
+  rm -rf "$debroot/Applications/Transfer.app"/*.dSYM
+  cp -R Resources/. "$debroot/Applications/Transfer.app/"
+  ldid -S "$debroot/Applications/Transfer.app/Transfer"
+  cp "$daemon_stage/jsc_daemon" "$debroot/usr/local/bin/jsc_daemon"
+  cp "$daemon_stage/com.local.jscdaemon.plist" "$debroot/Library/LaunchDaemons/com.local.jscdaemon.plist"
+  cp "$daemon_stage/main.js" "$debroot/var/mobile/JSCTools/main.js"
 
   chmod 0755 "$debroot/DEBIAN" "$debroot/usr/local/bin/jsc_daemon" "$debroot/Applications/Transfer.app/Transfer"
   chmod 0644 "$debroot/Library/LaunchDaemons/com.local.jscdaemon.plist" "$debroot/var/mobile/JSCTools/main.js"
 
   cat > "$debroot/DEBIAN/control" << 'EOF'
 Package: com.local.transfer
-Name: Transfer (iOS 7 LAN Share)
+Name: Transfer (iOS 7 LAN Read/Write Share)
 Version: 1.0.0
 Architecture: iphoneos-arm
-Description: Decoupled iOS 7 SpringBoard toggle and JavaScriptCore LAN photo sharing daemon
+Description: Decoupled iOS 7 SpringBoard toggle and JavaScriptCore LAN photo/file read-write daemon
 Maintainer: windows11-ios7-transfer
 Author: windows11-ios7-transfer
 Section: Utilities
@@ -184,5 +296,7 @@ EOF
   else
     dpkg-deb -Zgzip -b "$debroot" "$project/dist/$deb_name" >/dev/null
   fi
-  cp "$project/dist/$deb_name" "$daemon_out/$deb_name"
 fi
+
+echo "Built flat iOS 7 deliverables in $project/dist:"
+ls -lh "$project/dist/Transfer.ipa"

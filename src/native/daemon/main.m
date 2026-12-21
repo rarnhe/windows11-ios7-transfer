@@ -1207,6 +1207,16 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
                                                                error:nil];
     };
 
+    ctx[@"__ios7DeleteFile"] = ^BOOL(JSValue *pathVal) {
+        if (!pathVal || pathVal.isUndefined || pathVal.isNull) return NO;
+        NSString *path = [pathVal toString];
+        struct stat st;
+        if (lstat([path UTF8String], &st) != 0 || !S_ISREG(st.st_mode)) {
+            return NO;
+        }
+        return unlink([path UTF8String]) == 0;
+    };
+
     ctx[@"__ios7HttpStart"] = ^int(JSValue *portVal, JSValue *handlerVal) {
         TransferDaemon *s = weakSelf;
         if (!s || !s.running) return 0;

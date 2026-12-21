@@ -1,4 +1,4 @@
-import type { LanInterface } from '../port/catalog';
+import type { LanInterface } from '../port/catalog.ts';
 
 export function isPrivateLanIpv4(ip: string): boolean {
   return /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip);

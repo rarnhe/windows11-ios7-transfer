@@ -1,69 +1,71 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { pipeline } from 'node:stream';
-import { ZipFile } from 'yazl';
+import yazl from 'yazl';
+const { ZipFile } = yazl;
 import QR from 'qrcode';
-import type { LanInterface, SharedItem } from '../port/catalog';
+import type { LanInterface, SharedItem } from '../port/catalog.ts';
 import {
   buildSharePayload,
   escapeHtml,
-  getEmbeddedAlbumTemplate,
-  getEmbeddedLoginTemplate,
-  renderAlbumPage,
-  renderLoginPage
-} from '../shared/gallery';
-import { encodeContentDisposition } from '../shared/media';
-import { isRateLimited, isSameLanSubnet } from '../shared/pairing';
-import { config, getAssetPath, image, list, state, wifi } from './catalog';
+  getEmbeddedIndexTemplate,
+  renderIndexPage
+} from '../shared/gallery.ts';
+import {
+  encodeContentDisposition,
+  nextCollisionFreeName,
+  parseQueryParam,
+  sanitizeRelPath,
+  sanitizeUploadFileName
+} from '../shared/media.ts';
+import { isPrivateLanIpv4, isSameLanSubnet } from '../shared/pairing.ts';
+import { config, getAssetPath, image, list, listFolders, resolveSafeSubdir, state, wifi } from './catalog.ts';
 
 const HTML_MIME = 'text/html; charset=utf-8';
 const JSON_MIME = 'application/json; charset=utf-8';
-const keyfile = path.join(state, 'access');
 
 function txt(code: number, res: http.ServerResponse, data = '', type = 'text/plain; charset=utf-8'): void {
   res.writeHead(code, { 'Content-Type': type, 'Content-Length': Buffer.byteLength(data) });
   res.end(data);
 }
 
-function loadTemplate(fileName: string, fallback: () => string): string {
-  const diskPath = getAssetPath(fileName);
+function loadIndexTemplate(): string {
+  const diskPath = getAssetPath('index.html');
   if (fs.existsSync(diskPath)) {
     return fs.readFileSync(diskPath, 'utf8');
   }
-  return fallback();
+  return getEmbeddedIndexTemplate();
 }
 
-export function key(): string {
-  if (!fs.existsSync(keyfile)) {
-    fs.writeFileSync(keyfile, crypto.randomBytes(18).toString('base64url'), { flag: 'wx', mode: 0o600 });
-  }
-  const k = fs.readFileSync(keyfile, 'utf8').trim();
-  if (!/^[\w-]{24}$/.test(k)) throw new Error('invalid access file');
-  return k;
+function normalizeRemoteIp(raw: string | undefined): string {
+  if (!raw) return '';
+  if (raw.startsWith('::ffff:')) return raw.slice(7);
+  return raw;
+}
+
+function isTrustedLanClient(rawIp: string | undefined, nic: LanInterface): boolean {
+  const ip = normalizeRemoteIp(rawIp);
+  if (!ip) return false;
+  if (ip === '127.0.0.1' || ip === '::1') return true;
+  return isSameLanSubnet(ip, nic) || isPrivateLanIpv4(ip);
 }
 
 export interface BuildServerOptions {
-  openMode?: boolean;
   rootDir?: string;
   title?: string;
+  canWrite?: boolean;
 }
 
 export function build(
   nic: LanInterface,
-  token: string,
   port: number = config.port,
   options?: BuildServerOptions
-): { server: http.Server; pin: string; url: string } {
-  const openMode = options?.openMode ?? false;
+): { server: http.Server; url: string } {
   const rootDir = options?.rootDir ?? config.source;
   const title = options?.title ?? config.title;
-  const base = openMode ? '/' : `/${token}/`;
-  const attempts = new Map<string, number[]>();
-  const pin = String(crypto.randomInt(10000000, 100000000));
-  const loginTemplate = loadTemplate('login.html', getEmbeddedLoginTemplate);
-  const albumTemplate = loadTemplate('album.html', getEmbeddedAlbumTemplate);
+  const canWrite = options?.canWrite ?? true;
+  const indexTemplate = loadIndexTemplate();
 
   let photos = new Map<string, SharedItem>();
   let busy = false;
@@ -83,86 +85,132 @@ export function build(
       res.setHeader('X-Frame-Options', 'DENY');
       res.setHeader(
         'Content-Security-Policy',
-        "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; media-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+        "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; media-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
       );
       res.setHeader('Cache-Control', 'private, no-store');
 
       const addrInfo = server.address();
       const boundPort = typeof addrInfo === 'object' && addrInfo ? addrInfo.port : port;
-      const effectiveHost = `${nic.address}:${port || boundPort}`;
+      const effectivePort = port || boundPort;
+      const effectiveHost = `${nic.address}:${effectivePort}`;
+      const localhostHost = `127.0.0.1:${effectivePort}`;
 
-      if (req.headers.host !== effectiveHost || !isSameLanSubnet(req.socket.remoteAddress, nic)) {
+      const reqHost = req.headers.host || '';
+      if (
+        (reqHost !== effectiveHost && reqHost !== localhostHost && reqHost !== `localhost:${effectivePort}`) ||
+        !isTrustedLanClient(req.socket.remoteAddress, nic)
+      ) {
         return txt(403, res);
       }
 
-      if (!openMode && req.method === 'POST' && req.url === '/enter') {
-        if (req.headers.origin && req.headers.origin !== `http://${effectiveHost}`) {
-          return txt(403, res);
-        }
-        const ip = req.socket.remoteAddress || '';
-        const now = Date.now();
-        const check = isRateLimited(attempts.get(ip) || [], now);
-        if (check.limited) {
-          return txt(429, res, renderLoginPage(loginTemplate, '请过两分钟再试。'), HTML_MIME);
-        }
-        check.recent.push(now);
-        attempts.set(ip, check.recent);
+      const rawUrl = req.url || '/';
+      const qPos = rawUrl.indexOf('?');
+      const route = qPos >= 0 ? rawUrl.slice(0, qPos) : rawUrl;
+      const queryStr = qPos >= 0 ? rawUrl.slice(qPos + 1) : '';
+      const shareUrl = `http://${effectiveHost}/`;
 
-        const contentLen = Number(req.headers['content-length']);
-        if (!contentLen || contentLen > 40) return txt(400, res);
+      // ===== WRITE Endpoints (POST) =====
+      if (req.method === 'POST') {
+        if (!canWrite) {
+          return txt(403, res, '{"ok":false,"error":"Write disabled"}', JSON_MIME);
+        }
 
-        let body = '';
-        for await (const chunk of req) {
-          body += chunk;
-          if (body.length > 40) return txt(400, res);
+        if (route === '/api/upload') {
+          const rawName = parseQueryParam(queryStr, 'name') || 'upload.bin';
+          const rawFolder = parseQueryParam(queryStr, 'folder');
+          const isAppend = parseQueryParam(queryStr, 'append') === '1';
+
+          const { cleanFolder, targetDir } = resolveSafeSubdir(rootDir, rawFolder);
+          fs.mkdirSync(targetDir, { recursive: true });
+          const safeName = sanitizeUploadFileName(rawName);
+          const finalName = isAppend
+            ? safeName
+            : nextCollisionFreeName(safeName, candidate => fs.existsSync(path.join(targetDir, candidate)));
+          const destFull = path.join(targetDir, finalName);
+
+          await new Promise<void>((resolve, reject) => {
+            const ws = fs.createWriteStream(destFull, { flags: isAppend ? 'a' : 'w' });
+            req.on('error', reject);
+            ws.on('error', reject);
+            ws.on('finish', () => resolve());
+            req.pipe(ws);
+          });
+
+          refresh();
+          const relPath = cleanFolder ? `${cleanFolder}/${finalName}` : finalName;
+          return txt(200, res, JSON.stringify({ ok: true, fileName: finalName, relPath }), JSON_MIME);
         }
-        if (body !== `pin=${pin}`) {
-          return txt(403, res, renderLoginPage(loginTemplate, '访问码不正确，请查看电脑上的访问卡。'), HTML_MIME);
+
+        if (route === '/api/mkdir') {
+          const rawFolder = parseQueryParam(queryStr, 'folder');
+          const { cleanFolder, targetDir } = resolveSafeSubdir(rootDir, rawFolder);
+          if (!cleanFolder) {
+            return txt(400, res, '{"ok":false,"error":"Invalid folder name"}', JSON_MIME);
+          }
+          fs.mkdirSync(targetDir, { recursive: true });
+          return txt(200, res, JSON.stringify({ ok: true, folder: cleanFolder }), JSON_MIME);
         }
-        attempts.delete(ip);
-        res.writeHead(303, { Location: base });
-        res.end();
-        return;
+
+        if (route === '/api/delete') {
+          const id = parseQueryParam(queryStr, 'id');
+          if (!/^[0-9a-f]{24}$/i.test(id)) {
+            return txt(400, res, '{"ok":false,"error":"Invalid file id"}', JSON_MIME);
+          }
+          let target = photos.get(id);
+          if (!target) {
+            refresh();
+            target = photos.get(id);
+          }
+          if (!target || !fs.existsSync(target.full)) {
+            return txt(404, res, '{"ok":false,"error":"File not found"}', JSON_MIME);
+          }
+          const resolvedRoot = fs.realpathSync(rootDir);
+          const realTarget = fs.realpathSync(target.full);
+          const rel = path.relative(resolvedRoot, realTarget);
+          if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+            return txt(403, res, '{"ok":false,"error":"Forbidden path"}', JSON_MIME);
+          }
+          fs.unlinkSync(realTarget);
+          for (const kind of ['thumb', 'view']) {
+            const cached = path.join(state, `${kind}-${target.id}.jpg`);
+            if (fs.existsSync(cached)) fs.rmSync(cached, { force: true });
+          }
+          refresh();
+          return txt(200, res, JSON.stringify({ ok: true, deleted: target.name }), JSON_MIME);
+        }
+
+        return txt(405, res);
       }
 
       if (!req.method || !['GET', 'HEAD'].includes(req.method)) {
         return txt(405, res);
       }
 
-      const route = (req.url || '/').split('?')[0];
-      if (!openMode && route === '/') {
-        return txt(200, res, renderLoginPage(loginTemplate, ''), HTML_MIME);
-      }
-      if (!openMode && route === `/${token}`) {
-        res.writeHead(302, { Location: base });
-        res.end();
-        return;
-      }
-      if (!route.startsWith(base)) {
-        return txt(404, res);
-      }
-
-      const part = route.slice(base.length);
-      const shareUrl = `http://${effectiveHost}${base}`;
-
-      if (!part || part === 'index.html') {
+      if (route === '/' || route === '/index.html') {
         const arr = refresh();
-        const payload = buildSharePayload(title, shareUrl, arr, true, 'node');
-        const rendered = renderAlbumPage(albumTemplate, payload);
+        const folders = listFolders(rootDir);
+        const payload = buildSharePayload(title, shareUrl, arr, true, 'node', canWrite, folders);
+        const rendered = renderIndexPage(indexTemplate, payload);
         return txt(200, res, req.method === 'HEAD' ? '' : rendered, HTML_MIME);
       }
 
-      if (part === 'api/health') {
-        return txt(200, res, req.method === 'HEAD' ? '' : '{"ok":true}', JSON_MIME);
+      if (route === '/api/health') {
+        return txt(
+          200,
+          res,
+          req.method === 'HEAD' ? '' : JSON.stringify({ ok: true, read: true, write: canWrite }),
+          JSON_MIME
+        );
       }
 
-      if (part === 'api/files') {
+      if (route === '/api/files') {
         const arr = refresh();
-        const payload = buildSharePayload(title, shareUrl, arr, true, 'node');
+        const folders = listFolders(rootDir);
+        const payload = buildSharePayload(title, shareUrl, arr, true, 'node', canWrite, folders);
         return txt(200, res, req.method === 'HEAD' ? '' : JSON.stringify(payload), JSON_MIME);
       }
 
-      if (part === 'album.zip') {
+      if (route === '/album.zip') {
         if (busy) return txt(429, res, '请稍后再试');
         const arr = refresh();
         if (!arr.length) return txt(404, res);
@@ -185,9 +233,13 @@ export function build(
         return;
       }
 
-      const m = /^(thumb|view|original|download)\/([0-9a-f]{24})$/.exec(part);
-      const p = m ? photos.get(m[2]) : undefined;
-      if (!p || fs.realpathSync(p.full) !== p.full) {
+      const m = /^\/(thumb|view|original|download)\/([0-9a-f]{24})$/.exec(route);
+      let p = m ? photos.get(m[2]) : undefined;
+      if (m && !p) {
+        refresh();
+        p = photos.get(m[2]);
+      }
+      if (!p || !fs.existsSync(p.full) || fs.realpathSync(p.full) !== p.full) {
         return txt(404, res);
       }
 
@@ -207,49 +259,71 @@ export function build(
       }
 
       const contentType = isDownload ? 'application/octet-stream' : p.isImage ? 'image/jpeg' : p.mime;
+      const totalSize = fs.statSync(file).size;
+      res.setHeader('Accept-Ranges', 'bytes');
+
+      const rangeHeader = req.headers.range;
+      if (rangeHeader && /^bytes=\d*-\d*$/i.test(rangeHeader.trim()) && totalSize > 0) {
+        const spec = rangeHeader.trim().slice(6);
+        const [left, right] = spec.split('-');
+        let start = left ? Number(left) : 0;
+        let end = right ? Math.min(Number(right), totalSize - 1) : totalSize - 1;
+        if (!left && right) {
+          const suffix = Number(right);
+          start = Math.max(0, totalSize - suffix);
+          end = totalSize - 1;
+        }
+        if (Number.isNaN(start) || Number.isNaN(end) || start < 0 || start >= totalSize || end < start) {
+          res.writeHead(416, { 'Content-Range': `bytes */${totalSize}` });
+          return res.end();
+        }
+        res.writeHead(206, {
+          'Content-Type': contentType,
+          'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+          'Content-Length': end - start + 1
+        });
+        if (req.method === 'HEAD') return res.end();
+        pipeline(fs.createReadStream(file, { start, end }), res, () => {});
+        return;
+      }
+
       res.writeHead(200, {
         'Content-Type': contentType,
-        'Content-Length': fs.statSync(file).size
+        'Content-Length': totalSize
       });
       if (req.method === 'HEAD') return res.end();
       pipeline(fs.createReadStream(file), res, () => {});
     } catch {
-      if (!res.headersSent) txt(500, res, '此图片暂时无法读取');
+      if (!res.headersSent) txt(500, res, '请求处理失败');
       else res.destroy();
     }
   });
 
-  server.maxConnections = 18;
-  server.requestTimeout = 15000;
-  server.headersTimeout = 10000;
+  server.maxConnections = 24;
+  server.requestTimeout = 120000;
+  server.headersTimeout = 15000;
 
-  return { server, pin, url: `http://${nic.address}:${port}${base}` };
+  return { server, url: `http://${nic.address}:${port}/` };
 }
 
 export async function startServer(): Promise<void> {
   const nic = wifi();
-  const { server, pin, url } = build(nic, key());
+  const { server, url } = build(nic, config.port);
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(config.port, nic.address, () => resolve());
   });
   const png = await QR.toDataURL(url, { width: 300, margin: 2 });
   const panel =
-    '<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>iPad 相册 · 局域网</title><style>body{background:#efece4;color:#173934;font:17px/1.65 "Microsoft YaHei",sans-serif;margin:5vh 6vw}main{margin:auto;max-width:680px;text-align:center;background:#fff;padding:32px;border-radius:18px}h1{font-size:30px}a{color:#13675a;word-break:break-all}small{color:#626661}img{max-width:90%}</style><main><small>本机访问卡　/　只读相册</small><h1>' +
+    '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>局域网读写共享</title><style>body{background:#efece4;color:#173934;font:17px/1.65 "Microsoft YaHei",sans-serif;margin:5vh 6vw}main{margin:auto;max-width:680px;text-align:center;background:#fff;padding:32px;border-radius:18px}h1{font-size:30px}a{color:#13675a;word-break:break-all}small{color:#626661}img{max-width:90%}</style><main><small>本机访问卡　/　可信局域网免密读写</small><h1>' +
     escapeHtml(config.title) +
-    '</h1><p>iPad 与电脑连接同一 Wi-Fi，在 Safari 中打开</p><h2>http://' +
-    nic.address +
-    ':' +
-    config.port +
-    '</h2><h2>访问码　' +
-    pin +
-    '</h2><p>也可扫码或点击专属链接。</p><img src="' +
-    png +
-    '" alt="相册二维码"><p><a href="' +
+    '</h1><p>iPad 与电脑连接同一局域网，在浏览器中直接打开</p><h2><a href="' +
     url +
     '">' +
     url +
-    '</a></p><small>仅在可信网络使用。持有链接的同网段设备可浏览和下载原图。<br>电脑休眠或相册服务停止后，链接将不可用。</small></main></html>';
+    '</a></h2><p>也可直接扫码进入（支持浏览、上传、顺序下载全部与删除）。</p><img src="' +
+    png +
+    '" alt="共享二维码"><p><small>电脑休眠或服务停止后，链接将不可用。</small></p></main></html>';
   fs.writeFileSync(path.join(state, 'open.html'), panel);
   const pid = path.join(state, 'server.pid');
   fs.writeFileSync(pid, String(process.pid));
@@ -262,17 +336,10 @@ export async function startServer(): Promise<void> {
       process.exit(0);
     }
   }, 500).unref();
-  console.log('Gallery ready', nic.address, config.port, list().length);
+  console.log('Share ready (read/write)', url, list().length);
   process.on('exit', () => {
     if (fs.existsSync(pid) && fs.readFileSync(pid, 'utf8') === String(process.pid)) {
       fs.unlinkSync(pid);
     }
-  });
-}
-
-if (require.main === module && path.basename(require.main.filename) === 'server.js') {
-  startServer().catch(err => {
-    console.error(err.message);
-    process.exit(1);
   });
 }

@@ -3,41 +3,46 @@ import type {
   ShareFileDTO,
   ShareFilesPayload,
   ShareMetaDTO,
-  SharedItem
-} from '../port/catalog';
-import type { ShareRequest, ShareResponse } from '../port/sharing';
+  SharedItem,
+  WriteChunkResult
+} from '../port/catalog.ts';
+import type { ShareRequest, ShareResponse } from '../port/sharing.ts';
 import {
+  decodeBase64Utf8,
   encodeContentDisposition,
+  encodeUtf8Base64,
   padLeft,
+  parseQueryParam,
   replaceAllStr,
+  sanitizeRelPath,
+  sanitizeUploadFileName,
   startsWithStr
-} from './media';
+} from './media.ts';
 
-declare const __EMBEDDED_ALBUM_HTML__: string | undefined;
-declare const __EMBEDDED_LOGIN_HTML__: string | undefined;
+declare const __TRANSFER_HTML_BASE64__: string | undefined;
 
-var FALLBACK_ALBUM_HTML =
+var FALLBACK_INDEX_HTML =
   '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>@@TITLE@@</title></head>' +
   '<body><h1>@@TITLE@@</h1><p id="share-url">@@SHARE_URL@@</p>' +
-  '<button id="download-all" type="button">Download All</button><div id="list"></div>' +
+  '<button id="btn-download-all" type="button">顺序下载全部</button>' +
+  '<button id="btn-upload" type="button">上传照片 / 文件</button><div id="content"></div>' +
   '<script>var META=@@META@@,FILES=@@LIST@@;</script></body></html>';
 
-var FALLBACK_LOGIN_HTML =
-  '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Album</title></head>' +
-  '<body><form method="post" action="/enter"><input name="pin" type="password" maxlength="8" required><button type="submit">Open</button></form><p id="err">@@ERROR@@</p></body></html>';
+var cachedDecodedIndexHtml = '';
 
-export function getEmbeddedAlbumTemplate(): string {
-  if (typeof __EMBEDDED_ALBUM_HTML__ === 'string' && __EMBEDDED_ALBUM_HTML__.length > 0) {
-    return __EMBEDDED_ALBUM_HTML__;
+export function getEmbeddedIndexTemplate(): string {
+  if (cachedDecodedIndexHtml) {
+    return cachedDecodedIndexHtml;
   }
-  return FALLBACK_ALBUM_HTML;
+  if (typeof __TRANSFER_HTML_BASE64__ === 'string' && __TRANSFER_HTML_BASE64__.length > 0) {
+    cachedDecodedIndexHtml = decodeBase64Utf8(__TRANSFER_HTML_BASE64__);
+    return cachedDecodedIndexHtml;
+  }
+  return FALLBACK_INDEX_HTML;
 }
 
-export function getEmbeddedLoginTemplate(): string {
-  if (typeof __EMBEDDED_LOGIN_HTML__ === 'string' && __EMBEDDED_LOGIN_HTML__.length > 0) {
-    return __EMBEDDED_LOGIN_HTML__;
-  }
-  return FALLBACK_LOGIN_HTML;
+export function getEmbeddedAlbumTemplate(): string {
+  return getEmbeddedIndexTemplate();
 }
 
 export function escapeHtml(value: string): string {
@@ -118,12 +123,38 @@ export function toShareFileDTO(item: SharedItem): ShareFileDTO {
   };
 }
 
+export function collectFoldersFromItems(items: SharedItem[], extraFolders?: string[]): string[] {
+  var seen: { [dir: string]: boolean } = {};
+  var dirs: string[] = [];
+  var i: number;
+  for (i = 0; i < items.length; i++) {
+    var f = items[i].folder;
+    if (f && f !== '.' && !seen[f]) {
+      seen[f] = true;
+      dirs.push(f);
+    }
+  }
+  if (extraFolders) {
+    for (i = 0; i < extraFolders.length; i++) {
+      var ef = sanitizeRelPath(extraFolders[i]);
+      if (ef && ef !== '.' && !seen[ef]) {
+        seen[ef] = true;
+        dirs.push(ef);
+      }
+    }
+  }
+  dirs.sort();
+  return dirs;
+}
+
 export function buildSharePayload(
   title: string,
   shareUrl: string,
   items: SharedItem[],
   hasZip: boolean,
-  host: HostKind
+  host: HostKind,
+  canWrite: boolean = true,
+  extraFolders?: string[]
 ): ShareFilesPayload {
   var files: ShareFileDTO[] = [];
   var totalSize = 0;
@@ -137,19 +168,23 @@ export function buildSharePayload(
     totalCount: files.length,
     totalSize: totalSize,
     hasZip: hasZip,
+    canWrite: canWrite,
     host: host,
+    folders: collectFoldersFromItems(items, extraFolders),
     files: files
   };
 }
 
-export function renderAlbumPage(template: string, payload: ShareFilesPayload): string {
+export function renderIndexPage(template: string, payload: ShareFilesPayload): string {
   var meta: ShareMetaDTO = {
     title: payload.title,
     shareUrl: payload.shareUrl,
     totalCount: payload.totalCount,
     totalSize: payload.totalSize,
     hasZip: payload.hasZip,
-    host: payload.host
+    canWrite: payload.canWrite,
+    host: payload.host,
+    folders: payload.folders || []
   };
   var out = replaceAllStr(template, '@@TITLE@@', escapeHtml(payload.title));
   out = replaceAllStr(out, '@@SHARE_URL@@', escapeHtml(payload.shareUrl));
@@ -158,8 +193,8 @@ export function renderAlbumPage(template: string, payload: ShareFilesPayload): s
   return out;
 }
 
-export function renderLoginPage(template: string, errorMessage: string): string {
-  return replaceAllStr(template, '@@ERROR@@', escapeHtml(errorMessage));
+export function renderAlbumPage(template: string, payload: ShareFilesPayload): string {
+  return renderIndexPage(template, payload);
 }
 
 export function securityHeaders(extra?: { [key: string]: string }): { [key: string]: string } {
@@ -184,11 +219,16 @@ export interface SimpleRouterOptions {
   title: string;
   getShareUrl: () => string;
   listItems: () => SharedItem[];
+  listFolders?: () => string[];
+  writeFileChunk?: (relFolder: string, fileName: string, bodyBase64: string, append: boolean) => WriteChunkResult;
+  createFolder?: (relFolder: string) => string;
+  deleteItem?: (item: SharedItem) => boolean;
   albumTemplate: string;
 }
 
 export function createSimpleShareRouter(opts: SimpleRouterOptions): (req: ShareRequest) => ShareResponse {
   var cachedMap: { [id: string]: SharedItem } = {};
+  var canWrite = Boolean(opts.writeFileChunk);
 
   function refresh(): SharedItem[] {
     var items = opts.listItems();
@@ -200,10 +240,150 @@ export function createSimpleShareRouter(opts: SimpleRouterOptions): (req: ShareR
     return items;
   }
 
+  function listExtraFolders(): string[] {
+    return opts.listFolders ? opts.listFolders() : [];
+  }
+
   refresh();
 
   return function handleRequest(req: ShareRequest): ShareResponse {
     var method = (req.method || 'GET').toUpperCase();
+    var rawUrl = req.url || req.path || '/';
+    var rawPath = req.path || rawUrl;
+    var qIdx = rawPath.indexOf('?');
+    var queryStr = req.query || '';
+    if (qIdx >= 0) {
+      if (!queryStr) queryStr = rawPath.slice(qIdx + 1);
+      rawPath = rawPath.slice(0, qIdx);
+    } else if (!queryStr && rawUrl.indexOf('?') >= 0) {
+      queryStr = rawUrl.slice(rawUrl.indexOf('?') + 1);
+    }
+
+    // ===== WRITE Endpoints (POST) =====
+    if (method === 'POST') {
+      if (rawPath === '/api/upload') {
+        if (!opts.writeFileChunk) {
+          return {
+            status: 403,
+            headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
+            bodyText: '{"ok":false,"error":"Write disabled"}'
+          };
+        }
+        var rawName = parseQueryParam(queryStr, 'name');
+        var rawFolder = parseQueryParam(queryStr, 'folder');
+        var isAppend = parseQueryParam(queryStr, 'append') === '1';
+        var cleanName = sanitizeUploadFileName(rawName || 'upload.bin');
+        var cleanFolder = sanitizeRelPath(rawFolder);
+        var b64 = typeof req.bodyBase64 === 'string'
+          ? req.bodyBase64
+          : req.bodyText
+          ? encodeUtf8Base64(req.bodyText)
+          : '';
+        try {
+          var saved = opts.writeFileChunk(cleanFolder, cleanName, b64, isAppend);
+          refresh();
+          return {
+            status: 200,
+            headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
+            bodyText: toJsonEs3({
+              ok: true,
+              fileName: saved.fileName,
+              relPath: saved.relPath
+            })
+          };
+        } catch (err) {
+          return {
+            status: 500,
+            headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
+            bodyText: toJsonEs3({ ok: false, error: String((err as Error)?.message || err) })
+          };
+        }
+      }
+
+      if (rawPath === '/api/mkdir') {
+        if (!opts.createFolder) {
+          return {
+            status: 403,
+            headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
+            bodyText: '{"ok":false,"error":"Mkdir disabled"}'
+          };
+        }
+        var folderArg = sanitizeRelPath(parseQueryParam(queryStr, 'folder'));
+        if (!folderArg) {
+          return {
+            status: 400,
+            headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
+            bodyText: '{"ok":false,"error":"Invalid folder name"}'
+          };
+        }
+        try {
+          var created = opts.createFolder(folderArg);
+          return {
+            status: 200,
+            headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
+            bodyText: toJsonEs3({ ok: true, folder: created })
+          };
+        } catch (err) {
+          return {
+            status: 500,
+            headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
+            bodyText: toJsonEs3({ ok: false, error: String((err as Error)?.message || err) })
+          };
+        }
+      }
+
+      if (rawPath === '/api/delete') {
+        if (!opts.deleteItem) {
+          return {
+            status: 403,
+            headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
+            bodyText: '{"ok":false,"error":"Delete disabled"}'
+          };
+        }
+        var delId = parseQueryParam(queryStr, 'id');
+        if (!/^[0-9a-f]{24}$/i.test(delId)) {
+          return {
+            status: 400,
+            headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
+            bodyText: '{"ok":false,"error":"Invalid file id"}'
+          };
+        }
+        var targetItem = cachedMap[delId];
+        if (!targetItem) {
+          refresh();
+          targetItem = cachedMap[delId];
+        }
+        if (!targetItem) {
+          return {
+            status: 404,
+            headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
+            bodyText: '{"ok":false,"error":"File not found"}'
+          };
+        }
+        var deletedOk = opts.deleteItem(targetItem);
+        refresh();
+        if (!deletedOk) {
+          return {
+            status: 500,
+            headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
+            bodyText: '{"ok":false,"error":"Delete failed"}'
+          };
+        }
+        return {
+          status: 200,
+          headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
+          bodyText: toJsonEs3({ ok: true, deleted: targetItem.name })
+        };
+      }
+
+      return {
+        status: 405,
+        headers: securityHeaders({ 'Content-Type': 'text/plain; charset=utf-8' }),
+        bodyText: 'Method Not Allowed'
+      };
+    }
+
+    // ===== READ Endpoints (GET / HEAD) =====
     if (method !== 'GET' && method !== 'HEAD') {
       return {
         status: 405,
@@ -212,20 +392,24 @@ export function createSimpleShareRouter(opts: SimpleRouterOptions): (req: ShareR
       };
     }
 
-    var rawPath = req.path || req.url || '/';
-    var qIdx = rawPath.indexOf('?');
-    if (qIdx >= 0) rawPath = rawPath.slice(0, qIdx);
-
     if (rawPath === '/' || rawPath === '/index.html') {
       var items = refresh();
-      var payload = buildSharePayload(opts.title, opts.getShareUrl(), items, false, opts.host);
-      var html = renderAlbumPage(opts.albumTemplate, payload);
+      var payload = buildSharePayload(
+        opts.title,
+        opts.getShareUrl(),
+        items,
+        false,
+        opts.host,
+        canWrite,
+        listExtraFolders()
+      );
+      var html = renderIndexPage(opts.albumTemplate, payload);
       return {
         status: 200,
         headers: securityHeaders({
           'Content-Type': 'text/html; charset=utf-8',
           'Content-Security-Policy':
-            "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; media-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+            "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; media-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
         }),
         bodyText: method === 'HEAD' ? '' : html
       };
@@ -235,13 +419,21 @@ export function createSimpleShareRouter(opts: SimpleRouterOptions): (req: ShareR
       return {
         status: 200,
         headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
-        bodyText: method === 'HEAD' ? '' : '{"ok":true}'
+        bodyText: method === 'HEAD' ? '' : toJsonEs3({ ok: true, read: true, write: canWrite })
       };
     }
 
     if (rawPath === '/api/files') {
       var listed = refresh();
-      var apiPayload = buildSharePayload(opts.title, opts.getShareUrl(), listed, false, opts.host);
+      var apiPayload = buildSharePayload(
+        opts.title,
+        opts.getShareUrl(),
+        listed,
+        false,
+        opts.host,
+        canWrite,
+        listExtraFolders()
+      );
       return {
         status: 200,
         headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),

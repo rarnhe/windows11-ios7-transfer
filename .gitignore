@@ -155,3 +155,8 @@ vite.config.ts.timestamp-*
 .nx/cache
 .nx/workspace-data
 .nx/migrate-runs
+
+# Project local runtime & toolchain cache
+state/
+.theos-cache/
+test_report.md

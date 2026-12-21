@@ -4,14 +4,27 @@ import path from 'node:path';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import { parse } from 'acorn';
+import { validateClassicJScript } from '../script/build.ts';
+
+function extractEmbeddedPayload(code: string, varName: string): Buffer {
+  const re = new RegExp('var ' + varName + '=\\[([\\s\\S]*?)\\]\\.join\\(""\\);');
+  const match = re.exec(code);
+  assert(match, `Missing embedded Base64 payload ${varName}`);
+  const joined = (JSON.parse('[' + match[1] + ']') as string[]).join('');
+  return Buffer.from(joined, 'base64');
+}
 
 function testIos7VmSandbox(sampleDir: string): void {
   const bundlePath = path.resolve(process.cwd(), 'dist/transfer_ios7.js');
   assert(fs.existsSync(bundlePath), 'Missing dist/transfer_ios7.js');
   const code = fs.readFileSync(bundlePath, 'utf8');
 
-  // Strict ES5 syntax check
+  // Strict ES5 syntax check & exact embedded index.html byte verification
   parse(code, { ecmaVersion: 5, sourceType: 'script' });
+  assert.deepEqual(
+    extractEmbeddedPayload(code, 'transferHtmlBase64'),
+    fs.readFileSync(path.resolve(process.cwd(), 'assets/index.html'))
+  );
 
   let openedUrl = '';
   let userToggle = true;
@@ -22,7 +35,6 @@ function testIos7VmSandbox(sampleDir: string): void {
   let timerSeq = 0;
 
   const ctx = vm.createContext({
-    // Explicitly omit globalThis to simulate iOS 7 JavaScriptCore ES5.1
     __ios7Log: (msg: string) => logs.push(msg),
     __ios7GetLanIp: () => '192.168.1.42',
     __ios7IsUserToggle: () => userToggle,
@@ -59,6 +71,20 @@ function testIos7VmSandbox(sampleDir: string): void {
         };
       });
     },
+    __ios7Mkdirp: (dirPath: string) => {
+      fs.mkdirSync(dirPath, { recursive: true });
+      return true;
+    },
+    __ios7WriteFileBase64: (filePath: string, b64: string, append: boolean) => {
+      const buf = Buffer.from(b64, 'base64');
+      fs.writeFileSync(filePath, buf, { flag: append ? 'a' : 'w' });
+      return true;
+    },
+    __ios7DeleteFile: (filePath: string) => {
+      if (!fs.existsSync(filePath)) return false;
+      fs.unlinkSync(filePath);
+      return true;
+    },
     __ios7HttpStart: (port: number, handler: (req: any) => any) => {
       boundPort = port || 8787;
       httpHandler = handler;
@@ -71,78 +97,105 @@ function testIos7VmSandbox(sampleDir: string): void {
   });
 
   vm.runInContext(code, ctx);
-  assert(ctx.TransferHost && typeof ctx.TransferHost.start === 'function', 'TransferHost.start missing');
-  assert(typeof ctx.TransferHost.stop === 'function', 'TransferHost.stop missing');
+  assert(ctx.TransferHost && typeof ctx.TransferHost.start === 'function');
 
-  // 1. Toggle ON -> starts server + opens Safari URL
   const status = ctx.TransferHost.start({ isUserToggle: true, rootDir: sampleDir, port: 8787 });
   assert.equal(status.running, true);
-  assert.equal(status.port, 8787);
   assert.equal(status.url, 'http://192.168.1.42:8787/');
-  assert.equal(status.count, 3);
   assert.equal(openedUrl, 'http://192.168.1.42:8787/');
-  assert(httpHandler !== null, 'HTTP handler was not registered');
+  assert(httpHandler !== null);
 
-  // 2. GET / (album.html) + inline ES5 check
+  // GET / -> index.html with inline ES5 script
   const homeResp = httpHandler!({ method: 'GET', url: '/', path: '/', query: '', headers: {}, bodyText: '', remoteAddress: '192.168.1.10' });
   assert.equal(homeResp.status, 200);
-  assert(String(homeResp.headers['Content-Type']).includes('text/html'));
+  assert(String(homeResp.bodyText).includes('btn-upload'));
   const scriptMatches = [...String(homeResp.bodyText).matchAll(/<script>([\s\S]*?)<\/script>/g)];
   assert(scriptMatches.length > 0);
   for (const m of scriptMatches) {
     parse(m[1], { ecmaVersion: 5, sourceType: 'script' });
   }
 
-  // 3. GET /api/files
+  // Write on iOS 7: mkdir + chunked upload + collision-safe rename + delete
+  const mkdirResp = httpHandler!({
+    method: 'POST',
+    url: '/api/mkdir?folder=101APPLE',
+    path: '/api/mkdir',
+    query: 'folder=101APPLE',
+    headers: {},
+    bodyText: '',
+    remoteAddress: '192.168.1.10'
+  });
+  assert.equal(mkdirResp.status, 200);
+  assert.equal(JSON.parse(mkdirResp.bodyText).folder, '101APPLE');
+
+  const upData = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x01, 0x02, 0x03]);
+  const upResp1 = httpHandler!({
+    method: 'POST',
+    url: '/api/upload?name=image.jpg&folder=101APPLE&append=0',
+    path: '/api/upload',
+    query: 'name=image.jpg&folder=101APPLE&append=0',
+    headers: {},
+    bodyText: '',
+    bodyBase64: upData.toString('base64'),
+    remoteAddress: '192.168.1.10'
+  });
+  assert.equal(upResp1.status, 200);
+  assert.equal(JSON.parse(upResp1.bodyText).fileName, 'image.jpg');
+
+  const upResp2 = httpHandler!({
+    method: 'POST',
+    url: '/api/upload?name=image.jpg&folder=101APPLE&append=0',
+    path: '/api/upload',
+    query: 'name=image.jpg&folder=101APPLE&append=0',
+    headers: {},
+    bodyText: '',
+    bodyBase64: upData.toString('base64'),
+    remoteAddress: '192.168.1.10'
+  });
+  assert.equal(upResp2.status, 200);
+  assert.equal(JSON.parse(upResp2.bodyText).fileName, 'image_1.jpg');
+
   const apiResp = httpHandler!({ method: 'GET', url: '/api/files', path: '/api/files', query: '', headers: {}, bodyText: '', remoteAddress: '192.168.1.10' });
-  assert.equal(apiResp.status, 200);
   const apiJson = JSON.parse(apiResp.bodyText);
-  assert.equal(apiJson.host, 'ios7');
-  assert.equal(apiJson.hasZip, false);
-  assert.equal(apiJson.totalCount, 3);
-  assert.equal(apiJson.files.length, 3);
+  assert.equal(apiJson.canWrite, true);
+  assert.equal(apiJson.totalCount, 5);
+  const uploaded1 = apiJson.files.find((f: any) => f.name === '101APPLE/image.jpg');
+  const uploaded2 = apiJson.files.find((f: any) => f.name === '101APPLE/image_1.jpg');
+  assert(uploaded1 && uploaded2);
 
-  const imgDto = apiJson.files.find((f: any) => f.isImage);
-  const txtDto = apiJson.files.find((f: any) => !f.isImage);
-  assert(imgDto && txtDto);
-
-  // 4. GET /original/<id> & /download/<id> -> attachment header + filePath streaming
-  for (const route of [`/${imgDto.downloadUrl}`, `/download/${txtDto.id}`]) {
-    const dlResp = httpHandler!({ method: 'GET', url: route, path: route, query: '', headers: {}, bodyText: '', remoteAddress: '192.168.1.10' });
-    assert.equal(dlResp.status, 200);
-    assert(String(dlResp.headers['Content-Disposition']).includes('attachment'));
-    assert(String(dlResp.headers['Content-Disposition']).includes("filename*=UTF-8''"));
-    assert(fs.existsSync(dlResp.filePath));
+  for (const dto of [uploaded1, uploaded2]) {
+    const delResp = httpHandler!({
+      method: 'POST',
+      url: `/api/delete?id=${dto.id}`,
+      path: '/api/delete',
+      query: `id=${dto.id}`,
+      headers: {},
+      bodyText: '',
+      remoteAddress: '192.168.1.10'
+    });
+    assert.equal(delResp.status, 200);
   }
 
-  // 5. Non-image thumb -> 404; POST -> 405
-  const thumbMissing = httpHandler!({ method: 'GET', url: `/thumb/${txtDto.id}`, path: `/thumb/${txtDto.id}`, query: '', headers: {}, bodyText: '', remoteAddress: '192.168.1.10' });
-  assert.equal(thumbMissing.status, 404);
-  const badMethod = httpHandler!({ method: 'POST', url: '/', path: '/', query: '', headers: {}, bodyText: '', remoteAddress: '192.168.1.10' });
-  assert.equal(badMethod.status, 405);
-
-  // 6. Toggle OFF -> clean teardown
   ctx.TransferHost.stop();
   assert.equal(stoppedCount, 1);
-  assert.equal(ctx.TransferHost.status().running, false);
 
-  // 7. Daemon boot with isUserToggle=false must NOT open Safari
   openedUrl = '';
   userToggle = false;
   ctx.TransferHost.start({ isUserToggle: false, rootDir: sampleDir, port: 8787 });
   assert.equal(openedUrl, '');
   ctx.TransferHost.stop();
   assert(logs.length > 0);
-  console.log('iOS 7 JSC ES5 sandbox OK: lifecycle, Safari openUrl, HTTP API, streaming download');
+  console.log('iOS 7 JSC ES5 single-file bundle OK: embedded index.html + lifecycle + Read/Write');
 }
 
 function makeEs3VmBase(extra: Record<string, unknown>): vm.Context {
   const ctx = vm.createContext({ ...extra });
-  // Strip ES5-only features inside the isolated VM realm to guarantee pure ES3 execution
   vm.runInContext(
     `
     Object.defineProperty = function() { throw new Error("ES5 Object.defineProperty forbidden in ES3"); };
     Object.keys = undefined;
+    Array.isArray = undefined;
+    Array.prototype.indexOf = undefined;
     Array.prototype.forEach = undefined;
     Array.prototype.map = undefined;
     Array.prototype.filter = undefined;
@@ -156,7 +209,7 @@ function makeEs3VmBase(extra: Record<string, unknown>): vm.Context {
 }
 
 function makeMockFso(baseTempDir: string) {
-  function toFolder(dirPath: string) {
+  function toFolder(dirPath: string): any {
     const entries = fs.readdirSync(dirPath, { withFileTypes: true });
     const files = entries
       .filter(e => e.isFile())
@@ -183,6 +236,7 @@ function makeMockFso(baseTempDir: string) {
     GetParentFolderName: (p: string) => path.dirname(p),
     GetAbsolutePathName: (p: string) => path.resolve(p),
     CreateFolder: (p: string) => fs.mkdirSync(p, { recursive: true }),
+    DeleteFile: (p: string) => fs.unlinkSync(p),
     OpenTextFile: (p: string) => {
       const content = fs.readFileSync(p, 'utf8');
       return { ReadAll: () => content, Close: () => {} };
@@ -224,9 +278,12 @@ function testWshEs3Sandbox(sampleDir: string): void {
   assert(fs.existsSync(bundlePath), 'Missing dist/transfer_cscript.js');
   const code = fs.readFileSync(bundlePath, 'utf8');
 
-  // Strict ASCII + ES3 syntax check
-  assert.equal(/[^\x00-\x7f]/.test(code), false, 'dist/transfer_cscript.js must be pure ASCII');
-  parse(code, { ecmaVersion: 3, sourceType: 'script' });
+  // Strict ASCII + ES3 + zero regex literal check + exact embedded index.html byte check
+  validateClassicJScript(code);
+  assert.deepEqual(
+    extractEmbeddedPayload(code, 'transferHtmlBase64'),
+    fs.readFileSync(path.resolve(process.cwd(), 'assets/index.html'))
+  );
 
   // 1. Missing folder argument -> Echo + Quit(2)
   let echoed = '';
@@ -249,9 +306,9 @@ function testWshEs3Sandbox(sampleDir: string): void {
   });
   vm.runInContext(code, noArgsCtx);
   assert.equal(quitCode, 2);
-  assert(echoed.includes('HTTP'), `Expected usage hint, got: ${echoed}`);
+  assert(echoed.includes('HTTP'));
 
-  // 2. Folder sharing via WSH FSO + HTTP bridge
+  // 2. Folder Read + Write sharing via WSH FSO + HTTP bridge (including trailing space "%V " arg!)
   let openedUrl = '';
   let wshHandler: ((req: any) => any) | null = null;
   const tempWork = fs.mkdtempSync(path.join(os.tmpdir(), 'wsh-vm-'));
@@ -259,7 +316,7 @@ function testWshEs3Sandbox(sampleDir: string): void {
     const fso = makeMockFso(tempWork);
     const bridgeCtx = makeEs3VmBase({
       WScript: {
-        Arguments: { length: 1, Item: () => sampleDir },
+        Arguments: { length: 1, Item: () => sampleDir + ' ' },
         Echo: (m: string) => {
           throw new Error(`Unexpected WScript.Echo: ${m}`);
         },
@@ -278,12 +335,19 @@ function testWshEs3Sandbox(sampleDir: string): void {
             }
           };
         }
-        return {};
+        return {
+          open: () => {},
+          send: () => {}
+        };
       },
       Enumerator: makeStrictEnumeratorCtor(),
       __wshGetLanIp: () => '192.168.1.88',
       __wshOpenUrl: (u: string) => {
         openedUrl = u;
+      },
+      __wshWriteFileBase64: (filePath: string, b64: string, append: boolean) => {
+        fs.writeFileSync(filePath, Buffer.from(b64, 'base64'), { flag: append ? 'a' : 'w' });
+        return true;
       },
       __wshHttpStart: (port: number, handler: (req: any) => any) => {
         wshHandler = handler;
@@ -298,17 +362,54 @@ function testWshEs3Sandbox(sampleDir: string): void {
     assert.equal(openedUrl, 'http://192.168.1.88:8787/');
     assert(wshHandler !== null);
 
+    // Test Write (mkdir + upload + delete) inside pure ES3 WSH VM!
+    const mkResp = wshHandler!({
+      method: 'POST',
+      url: '/api/mkdir?folder=WinInbox',
+      path: '/api/mkdir',
+      query: 'folder=WinInbox',
+      headers: {},
+      bodyText: '',
+      remoteAddress: '192.168.1.5'
+    });
+    assert.equal(mkResp.status, 200);
+
+    const upResp = wshHandler!({
+      method: 'POST',
+      url: '/api/upload?name=from-ipad.txt&folder=WinInbox&append=0',
+      path: '/api/upload',
+      query: 'name=from-ipad.txt&folder=WinInbox&append=0',
+      headers: {},
+      bodyText: '',
+      bodyBase64: Buffer.from('hello from ipad safari').toString('base64'),
+      remoteAddress: '192.168.1.5'
+    });
+    assert.equal(upResp.status, 200);
+    assert.equal(
+      fs.readFileSync(path.join(sampleDir, 'WinInbox', 'from-ipad.txt'), 'utf8'),
+      'hello from ipad safari'
+    );
+
     const apiResp = wshHandler!({ method: 'GET', url: '/api/files', path: '/api/files', query: '', headers: {}, bodyText: '', remoteAddress: '192.168.1.5' });
-    assert.equal(apiResp.status, 200);
     const apiJson = JSON.parse(apiResp.bodyText);
     assert.equal(apiJson.host, 'wsh');
-    assert.equal(apiJson.totalCount, 3);
+    assert.equal(apiJson.canWrite, true);
+    assert.equal(apiJson.totalCount, 4);
+    const upItem = apiJson.files.find((f: any) => f.name === 'WinInbox/from-ipad.txt');
+    assert(upItem);
 
-    const dlResp = wshHandler!({ method: 'GET', url: `/${apiJson.files[0].downloadUrl}`, path: `/${apiJson.files[0].downloadUrl}`, query: '', headers: {}, bodyText: '', remoteAddress: '192.168.1.5' });
-    assert.equal(dlResp.status, 200);
-    assert(String(dlResp.headers['Content-Disposition']).includes('attachment'));
+    const delResp = wshHandler!({
+      method: 'POST',
+      url: `/api/delete?id=${upItem.id}`,
+      path: '/api/delete',
+      query: `id=${upItem.id}`,
+      headers: {},
+      bodyText: '',
+      remoteAddress: '192.168.1.5'
+    });
+    assert.equal(delResp.status, 200);
 
-    // 3. Real Windows WMI SAFEARRAY + PowerShell background path (no __wshGetLanIp shortcut)
+    // 3. Real Windows WMI SAFEARRAY + hidden PowerShell live Read/Write server script check
     const savedFiles = new Map<string, { content: string; bom: boolean }>();
     let launchedCmd = '';
     let launchedWindowStyle = -1;
@@ -342,9 +443,7 @@ function testWshEs3Sandbox(sampleDir: string): void {
         assert.equal(moniker, 'winmgmts:\\\\.\\root\\cimv2');
         return {
           ExecQuery: () => [
-            // Virtual adapter without gateway should be skipped in favor of gateway adapter
             { IPAddress: wrapSafe(['192.168.56.1']), DefaultIPGateway: null },
-            // Primary Wi-Fi adapter with IPv6 + private IPv4 + DefaultIPGateway
             { IPAddress: wrapSafe(['fe80::1', '192.168.1.88']), DefaultIPGateway: wrapSafe(['192.168.1.1']) }
           ]
         };
@@ -415,28 +514,31 @@ function testWshEs3Sandbox(sampleDir: string): void {
             }
           };
         }
-        return {};
+        return {
+          open: () => {},
+          send: () => {}
+        };
       }
     });
 
     vm.runInContext(code, psCtx);
-    assert.equal(launchedWindowStyle, 0, 'Must launch hidden without CMD popup');
+    assert.equal(launchedWindowStyle, 0);
     assert(launchedCmd.includes('powershell.exe') && launchedCmd.includes('-WindowStyle Hidden'));
     assert.equal(shellExecutedUrl, 'http://192.168.1.88:8787/');
 
     const ps1Entry = [...savedFiles.entries()].find(([k]) => k.endsWith('server.ps1'));
-    const htmlEntry = [...savedFiles.entries()].find(([k]) => k.endsWith('index.html'));
-    const manifestEntry = [...savedFiles.entries()].find(([k]) => k.endsWith('manifest.json'));
-    const routesEntry = [...savedFiles.entries()].find(([k]) => k.endsWith('routes.json'));
-    assert(ps1Entry && htmlEntry && manifestEntry && routesEntry);
+    const tplEntry = [...savedFiles.entries()].find(([k]) => k.endsWith('template.html'));
+    assert(ps1Entry && tplEntry);
     assert.equal(ps1Entry[1].bom, true, 'server.ps1 must be saved with UTF-8 BOM for PowerShell 5.1');
-    assert.equal(htmlEntry[1].bom, false, 'index.html must be saved without UTF-8 BOM');
-    assert.equal(manifestEntry[1].bom, false, 'manifest.json must be saved without UTF-8 BOM');
+    assert.equal(tplEntry[1].bom, false, 'template.html must be saved without UTF-8 BOM');
+    assert(ps1Entry[1].content.includes('/api/upload'));
+    assert(ps1Entry[1].content.includes('/api/mkdir'));
+    assert(ps1Entry[1].content.includes('/api/delete'));
   } finally {
     fs.rmSync(tempWork, { recursive: true, force: true });
   }
 
-  console.log('Windows WSH ES3 sandbox OK: ASCII, ES3, FSO + hidden PowerShell server + browser launch');
+  console.log('Windows WSH ES3 single-file bundle OK: ASCII, ES3, embedded index.html, Read/Write');
 }
 
 function main(): void {

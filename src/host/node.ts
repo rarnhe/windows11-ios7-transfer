@@ -2,22 +2,25 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { setTimeout as wait } from 'node:timers/promises';
-import { config, state, wifi, list, image } from '../adapter/catalog';
-import { build, key, startServer } from '../adapter/sharing';
-import { runPairCli } from '../adapter/pairing';
-import { connect, digest, remoteAPI, runSyncCli, transfer } from '../adapter/transfer';
+import { fileURLToPath } from 'node:url';
+import { config, state, wifi, list, image } from '../adapter/catalog.ts';
+import { build, startServer } from '../adapter/sharing.ts';
+import { runPairCli } from '../adapter/pairing.ts';
+import { connect, digest, remoteAPI, runSyncCli, transfer } from '../adapter/transfer.ts';
 
+const currentFile = fileURLToPath(import.meta.url);
+const currentDir = path.dirname(currentFile);
 const marker = path.join(state, 'stop');
 const pidFile = path.join(state, 'server.pid');
 const openFile = path.join(state, 'open.html');
 
 export async function isUp(): Promise<boolean> {
   try {
-    const url = `http://${wifi().address}:${config.port}/${key()}/`;
+    const url = `http://${wifi().address}:${config.port}/`;
     if (!fs.existsSync(openFile) || !fs.readFileSync(openFile, 'utf8').includes(url)) {
       return false;
     }
-    const res = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(1000) });
+    const res = await fetch(`${url}api/health`, { method: 'GET', signal: AbortSignal.timeout(1000) });
     return res.ok;
   } catch {
     return false;
@@ -39,10 +42,8 @@ export async function startDaemon(): Promise<void> {
   if (await isUp()) return;
   if (fs.existsSync(marker)) fs.unlinkSync(marker);
   const fd = fs.openSync(path.join(state, 'server.log'), 'a');
-  const serverJs = path.join(__dirname, 'server.js');
-  const entryArgs = fs.existsSync(serverJs) ? [serverJs] : [__filename, 'serve'];
-  const child = spawn(process.execPath, entryArgs, {
-    cwd: __dirname,
+  const child = spawn(process.execPath, [currentFile, 'serve'], {
+    cwd: path.resolve(currentDir, '..', '..'),
     detached: true,
     windowsHide: true,
     stdio: ['ignore', fd, fd]
@@ -96,7 +97,6 @@ export {
   connect,
   digest,
   image,
-  key,
   list,
   remoteAPI,
   startServer,
@@ -105,8 +105,7 @@ export {
   wifi
 };
 
-const mainBase = require.main ? path.basename(require.main.filename) : '';
-if (require.main === module && (mainBase === 'node.js' || mainBase === 'control.js' || mainBase === 'node.ts')) {
+if (process.argv[1] && path.resolve(process.argv[1]) === currentFile) {
   runControl().catch(e => {
     console.error(e.message);
     process.exitCode = 1;

@@ -1,4 +1,4 @@
-import type { CatalogPort, SharedItem } from '../port/catalog';
+import type { CatalogPort, SharedItem, WriteChunkResult } from '../port/catalog.ts';
 import type {
   BrowserLaunchPort,
   LogPort,
@@ -6,26 +6,26 @@ import type {
   ShareResponse,
   ShareRouteHandler,
   ShareServerPort
-} from '../port/sharing';
+} from '../port/sharing.ts';
 import {
-  buildSharePayload,
-  getEmbeddedAlbumTemplate,
-  renderAlbumPage,
+  getEmbeddedIndexTemplate,
   toJsonEs3
-} from '../shared/gallery';
+} from '../shared/gallery.ts';
 import {
   classifyMediaKind,
   compareSharedNames,
   computeItemId,
-  encodeContentDisposition,
   getBaseName,
   getExtension,
   getPosixDirName,
   guessMimeType,
   isImageExtension,
+  nextCollisionFreeName,
+  sanitizeRelPath,
+  sanitizeUploadFileName,
   startsWithStr
-} from '../shared/media';
-import { isPrivateLanIpv4 } from '../shared/pairing';
+} from '../shared/media.ts';
+import { isPrivateLanIpv4 } from '../shared/pairing.ts';
 
 interface WshArguments {
   length: number;
@@ -62,6 +62,7 @@ interface FileSystemObject {
   GetParentFolderName(path: string): string;
   GetAbsolutePathName(path: string): string;
   CreateFolder(path: string): void;
+  DeleteFile(path: string, force?: boolean): void;
   OpenTextFile(path: string, iomode?: number, create?: boolean): { ReadAll(): string; Close(): void };
 }
 
@@ -69,11 +70,29 @@ interface AdodbStream {
   Type: number;
   Charset: string;
   Position: number;
+  Size?: number;
   Open(): void;
   Close(): void;
   WriteText(data: string): void;
+  Write(binary: unknown): void;
+  LoadFromFile(path: string): void;
   CopyTo(dest: AdodbStream): void;
   SaveToFile(path: string, opt: number): void;
+}
+
+interface XmlDomElement {
+  dataType: string;
+  text: string;
+  nodeTypedValue: unknown;
+}
+
+interface XmlDomDocument {
+  createElement(tag: string): XmlDomElement;
+}
+
+interface XmlHttpObject {
+  open(method: string, url: string, async: boolean): void;
+  send(body?: string): void;
 }
 
 declare const WScript: {
@@ -104,6 +123,7 @@ declare function __wshGetLanIp(): string;
 declare function __wshOpenUrl(url: string): void;
 declare function __wshHttpStart(port: number, handler: (req: ShareRequest) => ShareResponse): number;
 declare function __wshHttpStop(): void;
+declare function __wshWriteFileBase64(path: string, b64: string, append: boolean): boolean;
 
 function hasWshRuntime(): boolean {
   return typeof WScript !== 'undefined' && typeof ActiveXObject !== 'undefined';
@@ -111,6 +131,48 @@ function hasWshRuntime(): boolean {
 
 function getFso(): FileSystemObject {
   return new ActiveXObject('Scripting.FileSystemObject') as FileSystemObject;
+}
+
+function ensureWinFolderTree(fso: FileSystemObject, absRoot: string, cleanRelFolder: string): string {
+  if (!cleanRelFolder) return absRoot;
+  var sep = absRoot.indexOf('/') >= 0 && absRoot.indexOf('\\') < 0 ? '/' : '\\';
+  var parts = cleanRelFolder.split('/');
+  var cur = absRoot.replace(/[\\/]+$/, '');
+  for (var i = 0; i < parts.length; i++) {
+    if (!parts[i]) continue;
+    cur = cur + sep + parts[i];
+    if (!fso.FolderExists(cur)) {
+      fso.CreateFolder(cur);
+    }
+  }
+  return cur;
+}
+
+function writeBase64WithActiveX(filePath: string, b64: string, append: boolean, fso: FileSystemObject): void {
+  if (typeof __wshWriteFileBase64 === 'function') {
+    if (!__wshWriteFileBase64(filePath, b64, append)) {
+      throw new Error('Failed to write file via bridge: ' + filePath);
+    }
+    return;
+  }
+  var xml = new ActiveXObject('Microsoft.XMLDOM') as XmlDomDocument;
+  var elem = xml.createElement('b64');
+  elem.dataType = 'bin.base64';
+  elem.text = b64 || '';
+  var binBytes = elem.nodeTypedValue;
+
+  var stream = new ActiveXObject('ADODB.Stream') as AdodbStream;
+  stream.Type = 1;
+  stream.Open();
+  if (append && fso.FileExists(filePath)) {
+    stream.LoadFromFile(filePath);
+    stream.Position = Number(stream.Size) || 0;
+  }
+  if (b64 && b64.length > 0) {
+    stream.Write(binBytes);
+  }
+  stream.SaveToFile(filePath, 2);
+  stream.Close();
 }
 
 function writeUtf8WithBom(filePath: string, content: string): void {
@@ -250,8 +312,67 @@ export function createWshCatalog(rootDir: string, shareTitle?: string): CatalogP
     return items;
   }
 
+  function scanFolders(target?: string): string[] {
+    var base = target ? fso.GetAbsolutePathName(target) : absRoot;
+    var folders: string[] = [];
+    if (!fso.FolderExists(base)) return folders;
+
+    function visitDirs(folderPath: string, relPrefix: string): void {
+      var folder = fso.GetFolder(folderPath);
+      var subEnum = new Enumerator(folder.SubFolders);
+      while (!subEnum.atEnd()) {
+        var sub = subEnum.item() as FsoFolder;
+        subEnum.moveNext();
+        var sname = String(sub.Name);
+        if (!sname || sname.charAt(0) === '.') continue;
+        var nextPrefix = relPrefix ? relPrefix + '/' + sname : sname;
+        folders.push(nextPrefix);
+        visitDirs(String(sub.Path), nextPrefix);
+      }
+    }
+
+    visitDirs(base, '');
+    folders.sort(compareSharedNames);
+    return folders;
+  }
+
+  function writeChunk(relFolder: string, fileName: string, bodyBase64: string, append: boolean): WriteChunkResult {
+    var cleanFolder = sanitizeRelPath(relFolder);
+    var targetDir = ensureWinFolderTree(fso, absRoot, cleanFolder);
+    var sep = targetDir.indexOf('/') >= 0 && targetDir.indexOf('\\') < 0 ? '/' : '\\';
+    var safeName = sanitizeUploadFileName(fileName);
+    var finalName = append
+      ? safeName
+      : nextCollisionFreeName(safeName, function (candidate: string) {
+          return fso.FileExists(targetDir.replace(/[\\/]+$/, '') + sep + candidate);
+        });
+    var destFull = targetDir.replace(/[\\/]+$/, '') + sep + finalName;
+    writeBase64WithActiveX(destFull, bodyBase64, append, fso);
+    return {
+      fileName: finalName,
+      relPath: cleanFolder ? cleanFolder + '/' + finalName : finalName
+    };
+  }
+
+  function mkdirRel(relFolder: string): string {
+    var cleanFolder = sanitizeRelPath(relFolder);
+    if (!cleanFolder) throw new Error('Invalid folder name');
+    ensureWinFolderTree(fso, absRoot, cleanFolder);
+    return cleanFolder;
+  }
+
+  function removeItem(item: SharedItem): boolean {
+    var normRoot = absRoot.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() + '/';
+    var normFull = String(item.full || '').replace(/\\/g, '/').toLowerCase();
+    if (!startsWithStr(normFull, normRoot)) return false;
+    if (!fso.FileExists(item.full)) return false;
+    fso.DeleteFile(item.full, true);
+    return true;
+  }
+
   return {
     list: scan,
+    listFolders: scanFolders,
     title: function () {
       return title;
     },
@@ -260,7 +381,13 @@ export function createWshCatalog(rootDir: string, shareTitle?: string): CatalogP
     },
     hasArchive: function () {
       return false;
-    }
+    },
+    canWrite: function () {
+      return true;
+    },
+    writeFileChunk: writeChunk,
+    createFolder: mkdirRel,
+    deleteItem: removeItem
   };
 }
 
@@ -310,17 +437,34 @@ export function createWshBrowser(): BrowserLaunchPort {
   };
 }
 
-function buildPowerShellHttpScript(workDir: string, preferredPort: number): string {
+export function stopWshBackgroundShare(port: number): void {
+  if (!hasWshRuntime()) return;
+  try {
+    var xhr = new ActiveXObject('MSXML2.ServerXMLHTTP.6.0') as XmlHttpObject;
+    xhr.open('GET', 'http://127.0.0.1:' + String(port) + '/api/stop', false);
+    xhr.send('');
+  } catch (e) {
+    // Ignore when no previous background server is listening on port
+  }
+}
+
+function buildPowerShellHttpScript(
+  workDir: string,
+  rootDir: string,
+  shareTitle: string,
+  lanIp: string,
+  preferredPort: number
+): string {
   var lines = [
     '$ErrorActionPreference = "Stop"',
+    'Add-Type -AssemblyName System.Web',
     '$workDir = ' + toJsonEs3(workDir),
-    '$indexFile = Join-Path $workDir "index.html"',
-    '$manifestFile = Join-Path $workDir "manifest.json"',
-    '$routesFile = Join-Path $workDir "routes.json"',
+    '$rootDir = (Resolve-Path -LiteralPath ' + toJsonEs3(rootDir) + ').Path',
+    '$shareTitle = ' + toJsonEs3(shareTitle),
+    '$lanIp = ' + toJsonEs3(lanIp),
+    '$templateFile = Join-Path $workDir "template.html"',
     '$readyFile = Join-Path $workDir "ready.txt"',
-    '$routesObj = Get-Content -LiteralPath $routesFile -Raw -Encoding UTF8 | ConvertFrom-Json',
-    '$fileMap = @{}',
-    'foreach ($f in $routesObj) { $fileMap[$f.id] = $f }',
+    '$templateText = [System.IO.File]::ReadAllText($templateFile, [System.Text.Encoding]::UTF8)',
     '$listener = $null',
     '$boundPort = 0',
     'foreach ($tryPort in @(' + String(preferredPort) + ', 0)) {',
@@ -333,7 +477,95 @@ function buildPowerShellHttpScript(workDir: string, preferredPort: number): stri
     '  } catch {}',
     '}',
     'if (-not $listener) { throw "Cannot bind TCP listener" }',
+    '$shareUrl = "http://${lanIp}:${boundPort}/"',
     '[System.IO.File]::WriteAllText($readyFile, [string]$boundPort, [System.Text.Encoding]::ASCII)',
+    '$script:fileMap = @{}',
+    'function Get-MimeType([string]$name) {',
+    '  $ext = [System.IO.Path]::GetExtension($name).ToLowerInvariant()',
+    '  switch ($ext) {',
+    '    ".jpg" { return "image/jpeg" } ".jpeg" { return "image/jpeg" } ".png" { return "image/png" }',
+    '    ".gif" { return "image/gif" } ".webp" { return "image/webp" } ".avif" { return "image/avif" }',
+    '    ".bmp" { return "image/bmp" } ".tif" { return "image/tiff" } ".tiff" { return "image/tiff" }',
+    '    ".svg" { return "image/svg+xml" } ".mp4" { return "video/mp4" } ".m4v" { return "video/mp4" }',
+    '    ".mov" { return "video/quicktime" } ".webm" { return "video/webm" } ".mp3" { return "audio/mpeg" }',
+    '    ".m4a" { return "audio/mp4" } ".wav" { return "audio/wav" } ".pdf" { return "application/pdf" }',
+    '    ".txt" { return "text/plain; charset=utf-8" } ".md" { return "text/plain; charset=utf-8" }',
+    '    ".json" { return "application/json; charset=utf-8" } ".zip" { return "application/zip" }',
+    '    default { return "application/octet-stream" }',
+    '  }',
+    '}',
+    'function Test-IsImage([string]$name) {',
+    '  $ext = [System.IO.Path]::GetExtension($name).ToLowerInvariant()',
+    '  return @(".jpg",".jpeg",".png",".gif",".webp",".avif",".bmp",".tif",".tiff") -contains $ext',
+    '}',
+    'function Get-MediaKind([string]$name) {',
+    '  if (Test-IsImage $name) { return "image" }',
+    '  $ext = [System.IO.Path]::GetExtension($name).ToLowerInvariant()',
+    '  if (@(".mp4",".mov",".m4v",".avi",".mkv",".webm") -contains $ext) { return "video" }',
+    '  return "file"',
+    '}',
+    'function Get-ContentDisp([string]$fileName, [string]$disp) {',
+    '  $ext = [System.IO.Path]::GetExtension($fileName)',
+    '  $stem = if ($ext) { $fileName.Substring(0, $fileName.Length - $ext.Length) } else { $fileName }',
+    '  $ascii = ($stem -replace "[^A-Za-z0-9._-]", "_")',
+    '  if (-not $ascii) { $ascii = "file" }',
+    '  $cleanExt = ($ext -replace "[^A-Za-z0-9.]", "")',
+    '  $utf8 = [System.Uri]::EscapeDataString($fileName).Replace("\'", "%27")',
+    '  return "${disp}; filename=`"${ascii}${cleanExt}`"; filename*=UTF-8\'\'${utf8}"',
+    '}',
+    'function Clean-RelFolder([string]$raw) {',
+    '  if ([string]::IsNullOrWhiteSpace($raw)) { return "" }',
+    '  $norm = $raw.Replace("\\", "/")',
+    '  $segs = New-Object System.Collections.Generic.List[string]',
+    '  foreach ($p in $norm.Split("/")) {',
+    '    $s = ($p.Trim() -replace "[<>:`"|?*\\x00-\\x1f]", "_").TrimEnd(".", " ")',
+    '    if (-not $s -or $s -eq "." -or $s -eq ".." -or $s.StartsWith(".")) { continue }',
+    '    $segs.Add($s)',
+    '  }',
+    '  return ($segs -join "/")',
+    '}',
+    'function Clean-FileName([string]$raw) {',
+    '  $base = [System.IO.Path]::GetFileName(($raw -replace "\\\\", "/"))',
+    '  $s = ($base.Trim() -replace "[<>:`"/\\\\|?*\\x00-\\x1f]", "_").TrimStart(".").TrimEnd(".", " ")',
+    '  if (-not $s -or $s -eq "." -or $s -eq "..") { return "upload.bin" }',
+    '  return $s',
+    '}',
+    'function Refresh-Catalog() {',
+    '  $sha = [System.Security.Cryptography.SHA256]::Create()',
+    '  $nextMap = @{}',
+    '  $dtos = New-Object System.Collections.Generic.List[object]',
+    '  $folders = New-Object System.Collections.Generic.List[string]',
+    '  $totalSize = [int64]0',
+    '  $rootLen = $rootDir.TrimEnd("\\").Length + 1',
+    '  if (Test-Path -LiteralPath $rootDir) {',
+    '    foreach ($d in (Get-ChildItem -LiteralPath $rootDir -Directory -Recurse -ErrorAction SilentlyContinue)) {',
+    '      $relD = $d.FullName.Substring($rootLen).Replace("\\", "/")',
+    '      if ($relD.Split("/") | Where-Object { $_.StartsWith(".") }) { continue }',
+    '      $folders.Add($relD)',
+    '    }',
+    '    foreach ($f in (Get-ChildItem -LiteralPath $rootDir -File -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName)) {',
+    '      $rel = $f.FullName.Substring($rootLen).Replace("\\", "/")',
+    '      if ($rel.Split("/") | Where-Object { $_.StartsWith(".") }) { continue }',
+    '      $mtimeMs = [int64]([DateTimeOffset]$f.LastWriteTimeUtc).ToUnixTimeMilliseconds()',
+    '      $hashBytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes("$rel|$($f.Length)|$mtimeMs"))',
+    '      $id = ([System.BitConverter]::ToString($hashBytes).Replace("-", "").ToLowerInvariant()).Substring(0, 24)',
+    '      $slashIdx = $rel.LastIndexOf("/")',
+    '      $folder = if ($slashIdx -gt 0) { $rel.Substring(0, $slashIdx) } else { "." }',
+    '      $isImg = Test-IsImage $f.Name',
+    '      $mime = Get-MimeType $f.Name',
+    '      $kind = Get-MediaKind $f.Name',
+    '      $totalSize += $f.Length',
+    '      $nextMap[$id] = @{ id=$id; full=$f.FullName; name=$rel; fileName=$f.Name; size=$f.Length; mime=$mime; isImage=$isImg; disp=(Get-ContentDisp $f.Name "attachment"); inlineDisp=(Get-ContentDisp $f.Name "inline") }',
+    '      $dtos.Add([ordered]@{ id=$id; name=$rel; fileName=$f.Name; folder=$folder; size=$f.Length; mtimeMs=$mtimeMs; mime=$mime; kind=$kind; isImage=$isImg; url="view/$id"; thumbUrl=$(if ($isImg) { "thumb/$id" } else { "" }); downloadUrl="original/$id" })',
+    '    }',
+    '  }',
+    '  $sha.Dispose()',
+    '  $script:fileMap = $nextMap',
+    '  return [ordered]@{ title=$shareTitle; shareUrl=$shareUrl; totalCount=$dtos.Count; totalSize=$totalSize; hasZip=$false; canWrite=$true; host="wsh"; folders=@($folders); files=@($dtos) }',
+    '}',
+    'function Escape-InlineJson([string]$json) {',
+    '  return $json.Replace("<", "\\u003c").Replace(">", "\\u003e").Replace("&", "\\u0026")',
+    '}',
     'function Send-Bytes($stream, [string]$status, [string]$contentType, [byte[]]$body, [hashtable]$extraHeaders) {',
     '  $sb = New-Object System.Text.StringBuilder',
     '  [void]$sb.Append("HTTP/1.1 $status`r`n")',
@@ -348,48 +580,144 @@ function buildPowerShellHttpScript(workDir: string, preferredPort: number): stri
     '  $stream.Write($hdr, 0, $hdr.Length)',
     '  if ($body.Length -gt 0) { $stream.Write($body, 0, $body.Length) }',
     '}',
+    'function Read-HttpHeaders($stream) {',
+    '  $ms = New-Object System.IO.MemoryStream',
+    '  $state = 0',
+    '  while ($ms.Length -lt 65536) {',
+    '    $b = $stream.ReadByte()',
+    '    if ($b -lt 0) { break }',
+    '    $ms.WriteByte([byte]$b)',
+    '    if ($state -eq 0 -and $b -eq 13) { $state = 1 }',
+    '    elseif ($state -eq 1 -and $b -eq 10) { $state = 2 }',
+    '    elseif ($state -eq 2 -and $b -eq 13) { $state = 3 }',
+    '    elseif ($state -eq 3 -and $b -eq 10) { break }',
+    '    else { $state = if ($b -eq 13) { 1 } else { 0 } }',
+    '  }',
+    '  return [System.Text.Encoding]::ASCII.GetString($ms.ToArray())',
+    '}',
     '$running = $true',
     'while ($running) {',
     '  $client = $listener.AcceptTcpClient()',
     '  try {',
     '    $stream = $client.GetStream()',
-    '    $reader = New-Object System.IO.StreamReader($stream, [System.Text.Encoding]::ASCII, $false, 4096, $true)',
-    '    $reqLine = $reader.ReadLine()',
-    '    if ([string]::IsNullOrEmpty($reqLine)) { continue }',
-    '    while ($true) { $h = $reader.ReadLine(); if ([string]::IsNullOrEmpty($h)) { break } }',
-    '    $parts = $reqLine.Split(" ")',
-    '    $method = $parts[0].ToUpper()',
-    '    $rawPath = if ($parts.Length -ge 2) { $parts[1] } else { "/" }',
-    '    $qIdx = $rawPath.IndexOf("?")',
-    '    if ($qIdx -ge 0) { $rawPath = $rawPath.Substring(0, $qIdx) }',
+    '    $rawHdr = Read-HttpHeaders $stream',
+    '    if ([string]::IsNullOrWhiteSpace($rawHdr)) { continue }',
+    '    $lines = $rawHdr -split "`r`n"',
+    '    $parts = $lines[0].Split(" ")',
+    '    if ($parts.Length -lt 2) { continue }',
+    '    $method = $parts[0].ToUpperInvariant()',
+    '    $rawUrl = $parts[1]',
+    '    $qIdx = $rawUrl.IndexOf("?")',
+    '    $rawPath = if ($qIdx -ge 0) { $rawUrl.Substring(0, $qIdx) } else { $rawUrl }',
+    '    $queryStr = if ($qIdx -ge 0) { $rawUrl.Substring($qIdx + 1) } else { "" }',
+    '    $headers = @{}',
+    '    for ($hi = 1; $hi -lt $lines.Length; $hi++) {',
+    '      $cIdx = $lines[$hi].IndexOf(":")',
+    '      if ($cIdx -gt 0) { $headers[$lines[$hi].Substring(0, $cIdx).Trim().ToLowerInvariant()] = $lines[$hi].Substring($cIdx + 1).Trim() }',
+    '    }',
+    '    $qs = [System.Web.HttpUtility]::ParseQueryString($queryStr, [System.Text.Encoding]::UTF8)',
+    '    if ($method -eq "POST") {',
+    '      $cl = if ($headers.ContainsKey("content-length")) { [int64]$headers["content-length"] } else { [int64]0 }',
+    '      if ($rawPath -eq "/api/upload") {',
+    '        $relFolder = Clean-RelFolder $qs["folder"]',
+    '        $safeName = Clean-FileName $qs["name"]',
+    '        $isAppend = ($qs["append"] -eq "1")',
+    '        $targetDir = if ($relFolder) { Join-Path $rootDir ($relFolder.Replace("/", "\\")) } else { $rootDir }',
+    '        if (-not (Test-Path -LiteralPath $targetDir)) { [void](New-Item -ItemType Directory -Path $targetDir -Force) }',
+    '        $finalName = $safeName',
+    '        if (-not $isAppend -and (Test-Path -LiteralPath (Join-Path $targetDir $finalName))) {',
+    '          $ext = [System.IO.Path]::GetExtension($safeName)',
+    '          $stem = if ($ext) { $safeName.Substring(0, $safeName.Length - $ext.Length) } else { $safeName }',
+    '          for ($ci = 1; $ci -le 9999; $ci++) {',
+    '            $cand = "${stem}_${ci}${ext}"',
+    '            if (-not (Test-Path -LiteralPath (Join-Path $targetDir $cand))) { $finalName = $cand; break }',
+    '          }',
+    '        }',
+    '        $destPath = Join-Path $targetDir $finalName',
+    '        $fmode = if ($isAppend) { [System.IO.FileMode]::Append } else { [System.IO.FileMode]::Create }',
+    '        $fsOut = New-Object System.IO.FileStream($destPath, $fmode, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)',
+    '        try {',
+    '          $buf = New-Object byte[] 65536',
+    '          $rem = $cl',
+    '          while ($rem -gt 0) {',
+    '            $toRead = if ($rem -gt 65536) { 65536 } else { [int]$rem }',
+    '            $n = $stream.Read($buf, 0, $toRead)',
+    '            if ($n -le 0) { break }',
+    '            $fsOut.Write($buf, 0, $n)',
+    '            $rem -= $n',
+    '          }',
+    '        } finally { $fsOut.Dispose() }',
+    '        $relOut = if ($relFolder) { "$relFolder/$finalName" } else { $finalName }',
+    '        $respJson = (@{ ok=$true; fileName=$finalName; relPath=$relOut } | ConvertTo-Json -Compress)',
+    '        Send-Bytes $stream "200 OK" "application/json; charset=utf-8" ([System.Text.Encoding]::UTF8.GetBytes($respJson)) $null',
+    '        continue',
+    '      }',
+    '      if ($rawPath -eq "/api/mkdir") {',
+    '        $relFolder = Clean-RelFolder $qs["folder"]',
+    '        if (-not $relFolder) {',
+    '          Send-Bytes $stream "400 Bad Request" "application/json; charset=utf-8" ([System.Text.Encoding]::UTF8.GetBytes("{`"ok`":false}")) $null',
+    '          continue',
+    '        }',
+    '        $targetDir = Join-Path $rootDir ($relFolder.Replace("/", "\\"))',
+    '        [void](New-Item -ItemType Directory -Path $targetDir -Force)',
+    '        $respJson = (@{ ok=$true; folder=$relFolder } | ConvertTo-Json -Compress)',
+    '        Send-Bytes $stream "200 OK" "application/json; charset=utf-8" ([System.Text.Encoding]::UTF8.GetBytes($respJson)) $null',
+    '        continue',
+    '      }',
+    '      if ($rawPath -eq "/api/delete") {',
+    '        $delId = [string]$qs["id"]',
+    '        if (-not $script:fileMap.ContainsKey($delId)) { [void](Refresh-Catalog) }',
+    '        if (-not $script:fileMap.ContainsKey($delId)) {',
+    '          Send-Bytes $stream "404 Not Found" "application/json; charset=utf-8" ([System.Text.Encoding]::UTF8.GetBytes("{`"ok`":false}")) $null',
+    '          continue',
+    '        }',
+    '        $entry = $script:fileMap[$delId]',
+    '        if (Test-Path -LiteralPath $entry.full) { Remove-Item -LiteralPath $entry.full -Force }',
+    '        $respJson = (@{ ok=$true; deleted=$entry.name } | ConvertTo-Json -Compress)',
+    '        Send-Bytes $stream "200 OK" "application/json; charset=utf-8" ([System.Text.Encoding]::UTF8.GetBytes($respJson)) $null',
+    '        continue',
+    '      }',
+    '      Send-Bytes $stream "405 Method Not Allowed" "text/plain; charset=utf-8" ([System.Text.Encoding]::UTF8.GetBytes("Method Not Allowed")) $null',
+    '      continue',
+    '    }',
     '    if ($method -ne "GET" -and $method -ne "HEAD") {',
     '      Send-Bytes $stream "405 Method Not Allowed" "text/plain; charset=utf-8" ([System.Text.Encoding]::UTF8.GetBytes("Method Not Allowed")) $null',
     '      continue',
     '    }',
     '    if ($rawPath -eq "/" -or $rawPath -eq "/index.html") {',
-    '      $bytes = if ($method -eq "HEAD") { [byte[]]@() } else { [System.IO.File]::ReadAllBytes($indexFile) }',
+    '      $payload = Refresh-Catalog',
+    '      $metaObj = [ordered]@{ title=$payload.title; shareUrl=$payload.shareUrl; totalCount=$payload.totalCount; totalSize=$payload.totalSize; hasZip=$false; canWrite=$true; host="wsh"; folders=$payload.folders }',
+    '      $metaJson = Escape-InlineJson ($metaObj | ConvertTo-Json -Compress -Depth 5)',
+    '      $listJson = if ($payload.files.Count -eq 0) { "[]" } elseif ($payload.files.Count -eq 1) { "[" + (Escape-InlineJson ($payload.files[0] | ConvertTo-Json -Compress -Depth 5)) + "]" } else { Escape-InlineJson ($payload.files | ConvertTo-Json -Compress -Depth 5) }',
+    '      $safeTitle = [System.Web.HttpUtility]::HtmlEncode($shareTitle)',
+    '      $safeUrl = [System.Web.HttpUtility]::HtmlEncode($shareUrl)',
+    '      $html = $templateText.Replace("@@TITLE@@", $safeTitle).Replace("@@SHARE_URL@@", $safeUrl).Replace("@@META@@", $metaJson).Replace("@@LIST@@", $listJson)',
+    '      $bytes = if ($method -eq "HEAD") { [byte[]]@() } else { [System.Text.Encoding]::UTF8.GetBytes($html) }',
     '      Send-Bytes $stream "200 OK" "text/html; charset=utf-8" $bytes $null',
     '      continue',
     '    }',
     '    if ($rawPath -eq "/api/files") {',
-    '      $bytes = if ($method -eq "HEAD") { [byte[]]@() } else { [System.IO.File]::ReadAllBytes($manifestFile) }',
+    '      $payload = Refresh-Catalog',
+    '      $json = ($payload | ConvertTo-Json -Compress -Depth 6)',
+    '      $bytes = if ($method -eq "HEAD") { [byte[]]@() } else { [System.Text.Encoding]::UTF8.GetBytes($json) }',
     '      Send-Bytes $stream "200 OK" "application/json; charset=utf-8" $bytes $null',
     '      continue',
     '    }',
     '    if ($rawPath -eq "/api/health") {',
-    '      $bytes = if ($method -eq "HEAD") { [byte[]]@() } else { [System.Text.Encoding]::UTF8.GetBytes("{""ok"":true}") }',
+    '      $bytes = if ($method -eq "HEAD") { [byte[]]@() } else { [System.Text.Encoding]::UTF8.GetBytes("{`"ok`":true,`"read`":true,`"write`":true}") }',
     '      Send-Bytes $stream "200 OK" "application/json; charset=utf-8" $bytes $null',
     '      continue',
     '    }',
     '    if ($rawPath -eq "/api/stop") {',
     '      $running = $false',
-    '      Send-Bytes $stream "200 OK" "application/json; charset=utf-8" ([System.Text.Encoding]::UTF8.GetBytes("{""stopped"":true}")) $null',
+    '      Send-Bytes $stream "200 OK" "application/json; charset=utf-8" ([System.Text.Encoding]::UTF8.GetBytes("{`"stopped`":true}")) $null',
     '      continue',
     '    }',
     '    if ($rawPath -match "^/(thumb|view|original|download)/([0-9a-fA-F]{24})$") {',
     '      $mode = $matches[1]',
-    '      $id = $matches[2]',
-    '      $item = $fileMap[$id]',
+    '      $id = $matches[2].ToLowerInvariant()',
+    '      if (-not $script:fileMap.ContainsKey($id)) { [void](Refresh-Catalog) }',
+    '      $item = $script:fileMap[$id]',
     '      if (-not $item -or -not (Test-Path -LiteralPath $item.full)) {',
     '        Send-Bytes $stream "404 Not Found" "text/plain; charset=utf-8" ([System.Text.Encoding]::UTF8.GetBytes("Not Found")) $null',
     '        continue',
@@ -400,13 +728,14 @@ function buildPowerShellHttpScript(workDir: string, preferredPort: number): stri
     '      }',
     '      $isDl = ($mode -eq "original" -or $mode -eq "download")',
     '      $ctype = if ($isDl) { "application/octet-stream" } else { [string]$item.mime }',
-    '      $disp = if ($isDl) { [string]$item.disposition } else { [string]$item.inlineDisposition }',
+    '      $disp = if ($isDl) { [string]$item.disp } else { [string]$item.inlineDisp }',
     '      $fi = New-Object System.IO.FileInfo($item.full)',
     '      $sb = New-Object System.Text.StringBuilder',
     '      [void]$sb.Append("HTTP/1.1 200 OK`r`n")',
     '      [void]$sb.Append("Content-Type: $ctype`r`n")',
     '      [void]$sb.Append("Content-Length: $($fi.Length)`r`n")',
     '      [void]$sb.Append("Content-Disposition: $disp`r`n")',
+    '      [void]$sb.Append("Accept-Ranges: bytes`r`n")',
     '      [void]$sb.Append("X-Content-Type-Options: nosniff`r`n")',
     '      [void]$sb.Append("Connection: close`r`n`r`n")',
     '      $hdr = [System.Text.Encoding]::ASCII.GetBytes($sb.ToString())',
@@ -432,6 +761,8 @@ export function startWshBackgroundShare(
   preferredPort: number,
   browser: BrowserLaunchPort
 ): { url: string; port: number; count: number } {
+  stopWshBackgroundShare(preferredPort);
+
   var lanIp = discoverWindowsLanIp();
   var items = catalog.list();
   var fso = getFso();
@@ -443,35 +774,18 @@ export function startWshBackgroundShare(
     fso.CreateFolder(workDir);
   }
 
-  var routeEntries: Array<{
-    id: string;
-    full: string;
-    mime: string;
-    isImage: boolean;
-    disposition: string;
-    inlineDisposition: string;
-  }> = [];
-  for (var i = 0; i < items.length; i++) {
-    routeEntries.push({
-      id: items[i].id,
-      full: items[i].full,
-      mime: items[i].mime,
-      isImage: items[i].isImage,
-      disposition: encodeContentDisposition(items[i].fileName, 'attachment'),
-      inlineDisposition: encodeContentDisposition(items[i].fileName, 'inline')
-    });
-  }
-
   var readyFile = workDir + '\\ready.txt';
   var ps1File = workDir + '\\server.ps1';
-  var routesFile = workDir + '\\routes.json';
-  var manifestFile = workDir + '\\manifest.json';
-  var indexFile = workDir + '\\index.html';
+  var templateFile = workDir + '\\template.html';
 
-  writeUtf8NoBom(routesFile, toJsonEs3(routeEntries));
-  writeUtf8WithBom(ps1File, buildPowerShellHttpScript(workDir, preferredPort));
+  writeUtf8NoBom(templateFile, getEmbeddedIndexTemplate());
+  writeUtf8WithBom(
+    ps1File,
+    buildPowerShellHttpScript(workDir, catalog.rootDir(), catalog.title(), lanIp, preferredPort)
+  );
 
-  var cmd = 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + ps1File + '"';
+  var cmd =
+    'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + ps1File + '"';
   shell.Run(cmd, 0, false);
 
   var boundPort = preferredPort;
@@ -492,10 +806,6 @@ export function startWshBackgroundShare(
   }
 
   var finalUrl = 'http://' + lanIp + ':' + String(boundPort) + '/';
-  var finalPayload = buildSharePayload(catalog.title(), finalUrl, items, false, 'wsh');
-  writeUtf8NoBom(indexFile, renderAlbumPage(getEmbeddedAlbumTemplate(), finalPayload));
-  writeUtf8NoBom(manifestFile, toJsonEs3(finalPayload));
-
   browser.open(finalUrl);
   return { url: finalUrl, port: boundPort, count: items.length };
 }
@@ -523,7 +833,7 @@ export function isWshBridgeAvailable(): boolean {
 }
 
 export function resolveWshFolderArgument(rawArg: string): string {
-  var trimmed = String(rawArg || '').replace(/^\s+|\s+$/g, '').replace(/^"|"$/g, '');
+  var trimmed = String(rawArg || '').replace(/^\s+|\s+$/g, '').replace(/^"+|"+$/g, '').replace(/\s+$/g, '');
   if (!trimmed) return '';
   if (!hasWshRuntime()) return trimmed;
   var fso = getFso();

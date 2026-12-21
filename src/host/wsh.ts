@@ -1,5 +1,5 @@
-import type { HostStartOptions, HostStatus } from '../port/sharing';
-import { openAlbum, startShareSession, type ActiveShareSession } from '../core/album';
+import type { HostStartOptions, HostStatus } from '../port/sharing.ts';
+import { openAlbum, startShareSession, type ActiveShareSession } from '../core/album.ts';
 import {
   createWshBridgeServer,
   createWshBrowser,
@@ -7,26 +7,38 @@ import {
   createWshLog,
   isWshBridgeAvailable,
   resolveWshFolderArgument,
-  startWshBackgroundShare
-} from '../adapter/folder_share';
-import { isValidShareUrl } from '../shared/pairing';
+  startWshBackgroundShare,
+  stopWshBackgroundShare
+} from '../adapter/folder_share.ts';
+import { isValidShareUrl } from '../shared/pairing.ts';
+
+declare const __wshSkipAutoRun: boolean | undefined;
 
 var DEFAULT_PORT = 8787;
 var activeSession: ActiveShareSession | null = null;
 
-export function stop(): void {
+export function stop(port?: number): void {
   if (activeSession) {
     activeSession.stop();
     activeSession = null;
   }
+  stopWshBackgroundShare(typeof port === 'number' ? port : DEFAULT_PORT);
 }
 
 export function start(opts?: HostStartOptions): HostStatus {
-  stop();
   var options = opts || {};
+  var port = typeof options.port === 'number' ? options.port : DEFAULT_PORT;
   var browser = createWshBrowser();
   var log = createWshLog();
   var rawTarget = options.rootDir || browser.address();
+
+  if (rawTarget === '--stop' || rawTarget === 'stop') {
+    stop(port);
+    return { running: false, url: '', port: 0, count: 0, rootDir: '' };
+  }
+
+  stop(port);
+
   if (!rawTarget) {
     browser.report('Usage: wscript //nologo //E:JScript "dist\\transfer_cscript.js" "<folder-path>" (HTTP share path missing)');
     return { running: false, url: '', port: 0, count: 0, rootDir: '' };
@@ -43,7 +55,6 @@ export function start(opts?: HostStartOptions): HostStatus {
     return { running: false, url: '', port: 0, count: 0, rootDir: '' };
   }
 
-  var port = typeof options.port === 'number' ? options.port : DEFAULT_PORT;
   var openBrowser = typeof options.openBrowser === 'boolean' ? options.openBrowser : true;
   var catalog = createWshCatalog(folderPath, options.title);
 
@@ -84,7 +95,7 @@ export function run(opts?: HostStartOptions): HostStatus {
   return start(opts);
 }
 
-(function attachGlobals() {
+(function attachGlobalsAndRun() {
   var g: Record<string, unknown> = Function('return this')() as Record<string, unknown>;
   var hostApi = {
     start: start,
@@ -93,4 +104,7 @@ export function run(opts?: HostStartOptions): HostStatus {
   };
   g.TransferHost = hostApi;
   g.GalleryHost = hostApi;
+  if (typeof __wshSkipAutoRun === 'undefined' || !__wshSkipAutoRun) {
+    run();
+  }
 })();

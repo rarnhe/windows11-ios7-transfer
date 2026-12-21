@@ -3,11 +3,13 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import net from 'node:net';
 import os from 'node:os';
-import { utils } from 'ssh2';
-import type { LanInterface } from '../port/catalog';
-import type { SyncTarget } from '../port/transfer';
-import { isSameLanSubnet, isValidHostKeyLine } from '../shared/pairing';
-import { state, wifi } from './catalog';
+import { fileURLToPath } from 'node:url';
+import ssh2 from 'ssh2';
+const { utils } = ssh2;
+import type { LanInterface } from '../port/catalog.ts';
+import type { SyncTarget } from '../port/transfer.ts';
+import { isSameLanSubnet, isValidHostKeyLine } from '../shared/pairing.ts';
+import { state, wifi } from './catalog.ts';
 
 function getKeyBox(): string {
   const base = process.env.LOCALAPPDATA || os.homedir();
@@ -59,14 +61,14 @@ export async function runPairCli(argv: string[] = process.argv.slice(2)): Promis
     return;
   }
   if (op !== 'verify' || !host || !keypath) {
-    throw new Error('请先运行 pair.js init，再运行 pair.js verify <iPad-IP> <iPad主机公钥.pub> [端口]');
+    throw new Error('请先运行 npm run pair -- init，再运行 npm run pair -- verify <iPad-IP> <iPad主机公钥.pub> [端口]');
   }
   const pem = path.join(getKeyBox(), 'client.key');
   if (!fs.existsSync(pem)) {
-    throw new Error('请先运行 pair.js init');
+    throw new Error('请先运行 npm run pair -- init');
   }
   const target = device(host, Number(port), fs.readFileSync(keypath, 'utf8'), wifi());
-  const { connect, remoteAPI } = await import('./transfer');
+  const { connect, remoteAPI } = await import('./transfer.ts');
   const link = await connect(target, fs.readFileSync(pem));
   try {
     const root = await remoteAPI(link.sftp).stat('/Pictures');
@@ -83,7 +85,7 @@ export async function runPairCli(argv: string[] = process.argv.slice(2)): Promis
   }
 }
 
-if (require.main === module && path.basename(require.main.filename) === 'pair.js') {
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   runPairCli().catch(e => {
     console.error(e.message);
     process.exitCode = 1;

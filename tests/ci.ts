@@ -1,21 +1,12 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildSync } from 'esbuild';
 import sharp from 'sharp';
 
-function runBundledTest(entry: string, outFile: string, env: NodeJS.ProcessEnv): void {
-  buildSync({
-    entryPoints: [entry],
-    outfile: outFile,
-    bundle: true,
-    platform: 'node',
-    format: 'cjs',
-    packages: 'external',
-    target: 'node22'
-  });
-  execFileSync(process.execPath, [outFile], { env, stdio: 'inherit' });
+function runTsTest(testFile: string, env: NodeJS.ProcessEnv): void {
+  execFileSync(process.execPath, [testFile], { env, stdio: 'inherit' });
 }
 
 async function run(): Promise<void> {
@@ -32,31 +23,36 @@ async function run(): Promise<void> {
     fs.writeFileSync(config, JSON.stringify({ source: root, title: 'CI', port: 0 }));
     const env: NodeJS.ProcessEnv = {
       ...process.env,
-      NODE_PATH: path.resolve(process.cwd(), 'node_modules'),
       GALLERY_CONFIG: config,
       GALLERY_STATE: path.join(temp, 'state')
     };
 
-    // 1. Hexagonal architecture invariants & pure shared/core unit tests
-    runBundledTest('tests/architecture.ts', path.join(temp, 'test-arch.js'), env);
+    // 1. Hexagonal architecture, flat dist/, single index.html, UTF-16LE .reg & Babel ES3 unit tests
+    runTsTest('tests/architecture.ts', env);
 
-    // 2. Node.js gallery & SFTP transfer integration tests
-    for (const test of ['test', 'test-sync']) {
-      execFileSync(process.execPath, [`dist/${test}.js`], { env, stdio: 'inherit' });
-    }
+    // 2. Trusted LAN Node.js Read/Write HTTP server & SFTP transfer integration tests
+    runTsTest('tests/gallery.ts', env);
+    runTsTest('tests/transfer.ts', env);
 
-    // 3. Simulated iOS 7 JSC (ES5) and Windows WSH (ES3) host sandbox tests
-    runBundledTest('tests/hosts.ts', path.join(temp, 'test-hosts.js'), env);
+    // 3. Single-file iOS 7 JSC (ES5) and Windows WSH (ES3) host sandbox Read/Write tests
+    runTsTest('tests/hosts.ts', env);
 
     if (process.platform === 'win32') {
-      const { spawnSync } = await import('node:child_process');
-      const result = spawnSync('cscript.exe', ['//nologo', 'dist/transfer_cscript.js'], {
+      const result = spawnSync('cscript.exe', ['//nologo', '//E:JScript', 'dist/transfer_cscript.js'], {
         encoding: 'utf8'
       });
       if (result.status !== 2 || !result.stdout.includes('HTTP')) {
         throw new Error('cscript smoke test failed');
       }
     }
+
+    // 4. Final dist/ cleanliness assertion: zero subdirectories and only 2 .js files
+    const distEntries = fs.readdirSync(path.resolve(process.cwd(), 'dist'), { withFileTypes: true });
+    for (const entry of distEntries) {
+      assert(!entry.isDirectory(), `Subdirectory forbidden in dist/: ${entry.name}`);
+    }
+    const jsFiles = distEntries.filter(e => e.name.endsWith('.js')).map(e => e.name).sort();
+    assert.deepEqual(jsFiles, ['transfer_cscript.js', 'transfer_ios7.js']);
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

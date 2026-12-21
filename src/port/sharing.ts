@@ -5,6 +5,7 @@ export interface ShareRequest {
   query: string;
   headers: { [key: string]: string };
   bodyText: string;
+  bodyBase64?: string;
   remoteAddress: string;
 }
 
@@ -12,6 +13,7 @@ export interface ShareResponse {
   status: number;
   headers: { [key: string]: string };
   bodyText?: string;
+  bodyBase64?: string;
   filePath?: string;
 }
 

@@ -1,4 +1,4 @@
-import type { MediaKind } from '../port/catalog';
+import type { MediaKind } from '../port/catalog.ts';
 
 export function trimStr(s: string): string {
   return String(s).replace(/^\s+|\s+$/g, '');
@@ -137,15 +137,187 @@ export function encodeContentDisposition(fileName: string, disposition: 'attachm
 }
 
 export function sanitizeRelPath(relPath: string): string {
-  var norm = relPath.replace(/\\/g, '/');
+  var norm = String(relPath || '').replace(/\\/g, '/');
   var parts = norm.split('/');
   var out: string[] = [];
   for (var i = 0; i < parts.length; i++) {
-    var seg = parts[i];
-    if (!seg || seg === '.' || seg === '..') continue;
+    var seg = trimStr(parts[i]).replace(/[<>:"|?*\x00-\x1f]/g, '_').replace(/[. ]+$/g, '');
+    if (!seg || seg === '.' || seg === '..' || seg.charAt(0) === '.') continue;
     out.push(seg);
   }
   return out.join('/');
+}
+
+export function sanitizeUploadFileName(rawName: string): string {
+  var base = getBaseName(String(rawName || ''));
+  var clean = trimStr(base)
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+    .replace(/^\.+/, '')
+    .replace(/[. ]+$/g, '');
+  if (!clean || clean === '.' || clean === '..') {
+    return 'upload.bin';
+  }
+  var upper = clean.split('.')[0].toUpperCase();
+  if (/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/.test(upper)) {
+    clean = '_' + clean;
+  }
+  return clean;
+}
+
+export function nextCollisionFreeName(
+  fileName: string,
+  existsFn: (candidate: string) => boolean
+): string {
+  var clean = sanitizeUploadFileName(fileName);
+  if (!existsFn(clean)) return clean;
+  var ext = getExtension(clean);
+  var stem = ext ? clean.slice(0, clean.length - ext.length) : clean;
+  for (var i = 1; i <= 9999; i++) {
+    var candidate = stem + '_' + String(i) + ext;
+    if (!existsFn(candidate)) return candidate;
+  }
+  return stem + '_' + String(new Date().getTime()) + ext;
+}
+
+export function parseQueryParam(queryOrUrl: string, key: string): string {
+  var raw = String(queryOrUrl || '');
+  var qIdx = raw.indexOf('?');
+  var qs = qIdx >= 0 ? raw.slice(qIdx + 1) : raw;
+  if (!qs) return '';
+  var pairs = qs.split('&');
+  for (var i = 0; i < pairs.length; i++) {
+    var pair = pairs[i];
+    if (!pair) continue;
+    var eq = pair.indexOf('=');
+    var k = eq >= 0 ? pair.slice(0, eq) : pair;
+    var v = eq >= 0 ? pair.slice(eq + 1) : '';
+    try {
+      k = decodeURIComponent(k.replace(/\+/g, '%20'));
+    } catch (e) {
+      // ignore malformed key
+    }
+    if (k === key) {
+      try {
+        return decodeURIComponent(v.replace(/\+/g, '%20'));
+      } catch (e) {
+        return v;
+      }
+    }
+  }
+  return '';
+}
+
+var B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+export function decodeBase64Bytes(b64: string): number[] {
+  var clean = String(b64 || '').replace(/[^A-Za-z0-9+/=]/g, '');
+  var bytes: number[] = [];
+  for (var i = 0; i < clean.length; i += 4) {
+    var c1 = B64_CHARS.indexOf(clean.charAt(i));
+    var c2 = B64_CHARS.indexOf(clean.charAt(i + 1));
+    var ch3 = clean.charAt(i + 2);
+    var ch4 = clean.charAt(i + 3);
+    var c3 = ch3 === '=' || !ch3 ? 0 : B64_CHARS.indexOf(ch3);
+    var c4 = ch4 === '=' || !ch4 ? 0 : B64_CHARS.indexOf(ch4);
+    if (c1 < 0 || c2 < 0) break;
+    var triple = (c1 << 18) | (c2 << 12) | ((c3 < 0 ? 0 : c3) << 6) | (c4 < 0 ? 0 : c4);
+    bytes.push((triple >> 16) & 0xff);
+    if (ch3 && ch3 !== '=') bytes.push((triple >> 8) & 0xff);
+    if (ch4 && ch4 !== '=') bytes.push(triple & 0xff);
+  }
+  return bytes;
+}
+
+export function decodeBase64Utf8(b64: string): string {
+  var bytes = decodeBase64Bytes(b64);
+  var chunks: string[] = [];
+  var chunkCodes: number[] = [];
+  var i = 0;
+  var len = bytes.length;
+
+  while (i < len) {
+    var b0 = bytes[i++];
+    var codePoint: number;
+    if (b0 < 0x80) {
+      codePoint = b0;
+    } else if ((b0 & 0xe0) === 0xc0 && i < len) {
+      codePoint = ((b0 & 0x1f) << 6) | (bytes[i++] & 0x3f);
+    } else if ((b0 & 0xf0) === 0xe0 && i + 1 < len) {
+      codePoint = ((b0 & 0x0f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f);
+    } else if ((b0 & 0xf8) === 0xf0 && i + 2 < len) {
+      codePoint =
+        ((b0 & 0x07) << 18) |
+        ((bytes[i++] & 0x3f) << 12) |
+        ((bytes[i++] & 0x3f) << 6) |
+        (bytes[i++] & 0x3f);
+    } else {
+      codePoint = 0xfffd;
+    }
+
+    if (codePoint > 0xffff) {
+      codePoint -= 0x10000;
+      chunkCodes.push(0xd800 + ((codePoint >> 10) & 0x3ff));
+      chunkCodes.push(0xdc00 + (codePoint & 0x3ff));
+    } else {
+      chunkCodes.push(codePoint);
+    }
+
+    if (chunkCodes.length >= 2048) {
+      chunks.push(String.fromCharCode.apply(null, chunkCodes));
+      chunkCodes = [];
+    }
+  }
+
+  if (chunkCodes.length > 0) {
+    chunks.push(String.fromCharCode.apply(null, chunkCodes));
+  }
+  return chunks.join('');
+}
+
+export function encodeUtf8Base64(text: string): string {
+  var bytes: number[] = [];
+  var str = String(text || '');
+  for (var i = 0; i < str.length; i++) {
+    var cp = str.charCodeAt(i);
+    if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < str.length) {
+      var low = str.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        cp = 0x10000 + ((cp - 0xd800) << 10) + (low - 0xdc00);
+        i++;
+      }
+    }
+    if (cp < 0x80) {
+      bytes.push(cp);
+    } else if (cp < 0x800) {
+      bytes.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+    } else if (cp < 0x10000) {
+      bytes.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+    } else {
+      bytes.push(
+        0xf0 | (cp >> 18),
+        0x80 | ((cp >> 12) & 0x3f),
+        0x80 | ((cp >> 6) & 0x3f),
+        0x80 | (cp & 0x3f)
+      );
+    }
+  }
+
+  var out: string[] = [];
+  for (var j = 0; j < bytes.length; j += 3) {
+    var b1 = bytes[j];
+    var has2 = j + 1 < bytes.length;
+    var has3 = j + 2 < bytes.length;
+    var b2 = has2 ? bytes[j + 1] : 0;
+    var b3 = has3 ? bytes[j + 2] : 0;
+    var n = (b1 << 16) | (b2 << 8) | b3;
+    out.push(
+      B64_CHARS.charAt((n >> 18) & 63),
+      B64_CHARS.charAt((n >> 12) & 63),
+      has2 ? B64_CHARS.charAt((n >> 6) & 63) : '=',
+      has3 ? B64_CHARS.charAt(n & 63) : '='
+    );
+  }
+  return out.join('');
 }
 
 export function compareSharedNames(a: string, b: string): number {

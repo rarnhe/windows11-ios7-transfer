@@ -1,7 +1,7 @@
-import type { CatalogPort, HostKind } from '../port/catalog';
-import type { AlbumHost, BrowserLaunchPort, LogPort, ShareServerPort } from '../port/sharing';
-import { createSimpleShareRouter, getEmbeddedAlbumTemplate } from '../shared/gallery';
-import { isValidShareUrl } from '../shared/pairing';
+import type { CatalogPort, HostKind } from '../port/catalog.ts';
+import type { AlbumHost, BrowserLaunchPort, LogPort, ShareServerPort } from '../port/sharing.ts';
+import { createSimpleShareRouter, getEmbeddedIndexTemplate } from '../shared/gallery.ts';
+import { isValidShareUrl } from '../shared/pairing.ts';
 
 export function openAlbum(host: AlbumHost): void {
   var url = host.address();
@@ -35,7 +35,7 @@ export function startShareSession(deps: ShareSessionDeps, opts: ShareSessionOpti
   var boundPort = 0;
   var lanIp = deps.server.lanIp();
   var rootDir = deps.catalog.rootDir();
-  var template = deps.albumTemplate || getEmbeddedAlbumTemplate();
+  var template = deps.albumTemplate || getEmbeddedIndexTemplate();
 
   function getShareUrl(): string {
     var effectivePort = boundPort > 0 ? boundPort : opts.port;
@@ -50,6 +50,26 @@ export function startShareSession(deps: ShareSessionDeps, opts: ShareSessionOpti
     listItems: function () {
       return deps.catalog.list(rootDir);
     },
+    listFolders: deps.catalog.listFolders
+      ? function () {
+          return deps.catalog.listFolders!(rootDir);
+        }
+      : undefined,
+    writeFileChunk: deps.catalog.writeFileChunk
+      ? function (relFolder: string, fileName: string, bodyBase64: string, append: boolean) {
+          return deps.catalog.writeFileChunk!(relFolder, fileName, bodyBase64, append);
+        }
+      : undefined,
+    createFolder: deps.catalog.createFolder
+      ? function (relFolder: string) {
+          return deps.catalog.createFolder!(relFolder);
+        }
+      : undefined,
+    deleteItem: deps.catalog.deleteItem
+      ? function (item) {
+          return deps.catalog.deleteItem!(item);
+        }
+      : undefined,
     albumTemplate: template
   });
 
@@ -60,7 +80,7 @@ export function startShareSession(deps: ShareSessionDeps, opts: ShareSessionOpti
 
   var shareUrl = getShareUrl();
   if (deps.log) {
-    deps.log.info('Share ready: ' + shareUrl + ' (' + String(initialItems.length) + ' files from ' + rootDir + ')');
+    deps.log.info('Share ready (read/write): ' + shareUrl + ' (' + String(initialItems.length) + ' files from ' + rootDir + ')');
   }
   if (opts.openBrowser && deps.browser) {
     deps.browser.open(shareUrl);

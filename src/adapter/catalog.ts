@@ -2,22 +2,28 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
+import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
-import type { AlbumConfig, CatalogPort, LanInterface, SharedItem } from '../port/catalog';
+import type { AlbumConfig, CatalogPort, LanInterface, SharedItem, WriteChunkResult } from '../port/catalog.ts';
 import {
   classifyMediaKind,
   getBaseName,
   getExtension,
   guessMimeType,
   isImageExtension,
-  isPhotoAssetName
-} from '../shared/media';
-import { isPrivateLanIpv4 } from '../shared/pairing';
+  isPhotoAssetName,
+  nextCollisionFreeName,
+  sanitizeRelPath,
+  sanitizeUploadFileName
+} from '../shared/media.ts';
+import { isPrivateLanIpv4 } from '../shared/pairing.ts';
+
+const currentDir = path.dirname(fileURLToPath(import.meta.url));
 
 function resolveProjectRoot(): string {
   const candidates = [
-    path.resolve(__dirname, '..'),
-    path.resolve(__dirname, '..', '..'),
+    path.resolve(currentDir, '..'),
+    path.resolve(currentDir, '..', '..'),
     process.cwd()
   ];
   for (const dir of candidates) {
@@ -44,14 +50,24 @@ export function getAssetPath(fileName: string): string {
 
 export function wifi(): LanInterface {
   const ifaces = os.networkInterfaces();
-  const listIf = config.adapter ? ifaces[config.adapter] : undefined;
-  const device = listIf?.find(
-    n => n.family === 'IPv4' && !n.internal && isPrivateLanIpv4(n.address)
-  );
-  if (!device) {
-    throw new Error('未连接到指定的局域网，请检查 config.json 的 adapter');
+  if (config.adapter) {
+    const listIf = ifaces[config.adapter];
+    const device = listIf?.find(
+      n => n.family === 'IPv4' && !n.internal && isPrivateLanIpv4(n.address)
+    );
+    if (device) {
+      return { address: device.address, netmask: device.netmask };
+    }
   }
-  return { address: device.address, netmask: device.netmask };
+  for (const entries of Object.values(ifaces)) {
+    const fallback = entries?.find(
+      n => n.family === 'IPv4' && !n.internal && isPrivateLanIpv4(n.address)
+    );
+    if (fallback) {
+      return { address: fallback.address, netmask: fallback.netmask };
+    }
+  }
+  throw new Error('未连接到局域网，请检查 Wi-Fi / 以太网或 config.json 的 adapter');
 }
 
 export interface ListOptions {
@@ -104,6 +120,37 @@ export function list(root: string = config.source, options?: ListOptions): Share
   return items.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }));
 }
 
+export function listFolders(root: string = config.source): string[] {
+  const resolvedRoot = fs.realpathSync(root);
+  const folders: string[] = [];
+
+  function visit(dir: string): void {
+    for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (f.name.startsWith('.') || f.isSymbolicLink() || !f.isDirectory()) continue;
+      const full = path.join(dir, f.name);
+      const realFull = fs.realpathSync(full);
+      const rel = path.relative(resolvedRoot, realFull);
+      if (rel.startsWith('..') || path.isAbsolute(rel)) continue;
+      folders.push(rel.split(path.sep).join('/'));
+      visit(full);
+    }
+  }
+
+  visit(resolvedRoot);
+  return folders.sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }));
+}
+
+export function resolveSafeSubdir(root: string, relFolder: string): { resolvedRoot: string; cleanFolder: string; targetDir: string } {
+  const resolvedRoot = fs.realpathSync(root);
+  const cleanFolder = sanitizeRelPath(relFolder);
+  const targetDir = cleanFolder ? path.resolve(resolvedRoot, ...cleanFolder.split('/')) : resolvedRoot;
+  const relCheck = path.relative(resolvedRoot, targetDir);
+  if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+    throw new Error('Invalid folder path');
+  }
+  return { resolvedRoot, cleanFolder, targetDir };
+}
+
 const active = new Map<string, Promise<string>>();
 sharp.cache({ memory: 48, files: 0, items: 30 });
 sharp.concurrency(2);
@@ -140,10 +187,45 @@ export function image(item: SharedItem, kind: 'thumb' | 'view'): Promise<string>
 export function createNodeCatalog(rootDir: string = config.source, albumTitle: string = config.title): CatalogPort {
   return {
     list: (root?: string) => list(root || rootDir),
+    listFolders: (root?: string) => listFolders(root || rootDir),
     title: () => albumTitle,
     rootDir: () => rootDir,
     hasArchive: () => true,
-    resolveImage: (item: SharedItem, kind: 'thumb' | 'view') => image(item, kind)
+    canWrite: () => true,
+    resolveImage: (item: SharedItem, kind: 'thumb' | 'view') => image(item, kind),
+    writeFileChunk: (relFolder: string, fileName: string, bodyBase64: string, append: boolean): WriteChunkResult => {
+      const { cleanFolder, targetDir } = resolveSafeSubdir(rootDir, relFolder);
+      fs.mkdirSync(targetDir, { recursive: true });
+      const safeName = sanitizeUploadFileName(fileName);
+      const finalName = append
+        ? safeName
+        : nextCollisionFreeName(safeName, candidate => fs.existsSync(path.join(targetDir, candidate)));
+      const destFull = path.join(targetDir, finalName);
+      const bytes = Buffer.from(bodyBase64 || '', 'base64');
+      fs.writeFileSync(destFull, bytes, { flag: append ? 'a' : 'w' });
+      return {
+        fileName: finalName,
+        relPath: cleanFolder ? `${cleanFolder}/${finalName}` : finalName
+      };
+    },
+    createFolder: (relFolder: string): string => {
+      const { cleanFolder, targetDir } = resolveSafeSubdir(rootDir, relFolder);
+      if (!cleanFolder) throw new Error('Invalid folder name');
+      fs.mkdirSync(targetDir, { recursive: true });
+      return cleanFolder;
+    },
+    deleteItem: (item: SharedItem): boolean => {
+      const resolvedRoot = fs.realpathSync(rootDir);
+      const realTarget = fs.realpathSync(item.full);
+      const rel = path.relative(resolvedRoot, realTarget);
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+      fs.unlinkSync(realTarget);
+      for (const kind of ['thumb', 'view']) {
+        const cached = path.join(state, `${kind}-${item.id}.jpg`);
+        if (fs.existsSync(cached)) fs.rmSync(cached, { force: true });
+      }
+      return true;
+    }
   };
 }
 

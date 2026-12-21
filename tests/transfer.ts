@@ -2,8 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import assert from 'node:assert/strict';
-import { Server, utils } from 'ssh2';
-import { connect, remoteAPI, transfer } from '../src/adapter/transfer';
+import ssh2 from 'ssh2';
+const { Server, utils } = ssh2;
+import { connect, remoteAPI, transfer } from '../src/adapter/transfer.ts';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gallery-test-'));
 const root = path.join(home, 'Pictures');

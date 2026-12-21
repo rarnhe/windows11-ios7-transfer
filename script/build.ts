@@ -1,263 +1,106 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { build } from 'esbuild';
 import ts from 'typescript';
+import babel from '@babel/core';
+import type { PluginObj } from '@babel/core';
 import { parse } from 'acorn';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const ES3_RESERVED_WORDS = new Set([
-  // ES3 Keywords (ECMA-262 3rd Ed. 7.5.2)
-  'break',
-  'case',
-  'catch',
-  'continue',
-  'default',
-  'delete',
-  'do',
-  'else',
-  'finally',
-  'for',
-  'function',
-  'if',
-  'in',
-  'instanceof',
-  'new',
-  'return',
-  'switch',
-  'this',
-  'throw',
-  'try',
-  'typeof',
-  'var',
-  'void',
-  'while',
-  'with',
-  // ES3 FutureReservedWords (ECMA-262 3rd Ed. 7.5.3)
-  'abstract',
-  'boolean',
-  'byte',
-  'char',
-  'class',
-  'const',
-  'debugger',
-  'double',
-  'enum',
-  'export',
-  'extends',
-  'final',
-  'float',
-  'goto',
-  'implements',
-  'import',
-  'int',
-  'interface',
-  'long',
-  'native',
-  'package',
-  'private',
-  'protected',
-  'public',
-  'short',
-  'static',
-  'super',
-  'synchronized',
-  'throws',
-  'transient',
-  'volatile',
-  // Literals
-  'null',
-  'true',
-  'false'
-]);
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
-const JSCRIPT_ES3_JSON_SHIM = [
-  'if (typeof JSON === "undefined") {',
-  '  JSON = {',
-  '    stringify: function (val) {',
-  '      function esc(s) {',
-  '        var out = "\\"", i, c, hex;',
-  '        for (i = 0; i < s.length; i++) {',
-  '          c = s.charCodeAt(i);',
-  '          if (c === 34) out += "\\\\\\"";',
-  '          else if (c === 92) out += "\\\\\\\\";',
-  '          else if (c === 8) out += "\\\\b";',
-  '          else if (c === 9) out += "\\\\t";',
-  '          else if (c === 10) out += "\\\\n";',
-  '          else if (c === 12) out += "\\\\f";',
-  '          else if (c === 13) out += "\\\\r";',
-  '          else if (c < 32 || c > 126) {',
-  '            hex = c.toString(16);',
-  '            while (hex.length < 4) hex = "0" + hex;',
-  '            out += "\\\\u" + hex;',
-  '          } else out += s.charAt(i);',
-  '        }',
-  '        return out + "\\"";',
-  '      }',
-  '      if (val === null) return "null";',
-  '      var t = typeof val;',
-  '      if (t === "number") return isFinite(val) ? String(val) : "null";',
-  '      if (t === "boolean") return val ? "true" : "false";',
-  '      if (t === "string") return esc(val);',
-  '      if (t === "object") {',
-  '        var parts = [], i, k, v;',
-  '        if (Object.prototype.toString.call(val) === "[object Array]") {',
-  '          for (i = 0; i < val.length; i++) {',
-  '            v = JSON.stringify(val[i]);',
-  '            parts.push(typeof v === "undefined" ? "null" : v);',
-  '          }',
-  '          return "[" + parts.join(",") + "]";',
-  '        }',
-  '        for (k in val) {',
-  '          if (Object.prototype.hasOwnProperty.call(val, k)) {',
-  '            v = JSON.stringify(val[k]);',
-  '            if (typeof v !== "undefined") parts.push(esc(k) + ":" + v);',
-  '          }',
-  '        }',
-  '        return "{" + parts.join(",") + "}";',
-  '      }',
-  '      return undefined;',
-  '    },',
-  '    parse: function (text) {',
-  '      var s = String(text);',
-  '      return Function("return (" + s + ");")();',
-  '    }',
-  '  };',
-  '}'
-].join('\n');
+/**
+ * Reference: rarnhe/faci-not-fancy Babel IE6 target and reserved-word / regex lowering.
+ * esbuild links TypeScript modules; Babel lowers the entire host bundle, including
+ * generated helpers and the legacy compatibility preamble, to pure ASCII ES3.
+ */
+export function lowerClassicJScript(source: string): { code: string; regexes: [string, string][] } {
+  const regexes: [string, string][] = [];
+  const legacyRegex = (): PluginObj => ({
+    visitor: {
+      RegExpLiteral: {
+        exit(nodePath) {
+          const { pattern, flags } = nodePath.node;
+          if (/[^gim]/.test(flags) || /\(\?<|\\[pP]\{/.test(pattern)) {
+            throw new Error('Unsupported classic JScript regular expression: ' + pattern);
+          }
+          regexes.push([pattern, flags]);
+          nodePath.replaceWith(
+            babel.types.newExpression(babel.types.identifier('RegExp'), [
+              babel.types.stringLiteral(pattern),
+              babel.types.stringLiteral(flags)
+            ])
+          );
+        }
+      }
+    }
+  });
 
-interface TextEdit {
-  start: number;
-  end: number;
-  replacement: string;
+  const result = babel.transformSync(source, {
+    babelrc: false,
+    configFile: false,
+    sourceType: 'script',
+    comments: false,
+    compact: false,
+    presets: [['@babel/preset-env', { targets: { ie: '6' }, modules: false, loose: true, useBuiltIns: false }]],
+    plugins: [
+      legacyRegex,
+      '@babel/plugin-transform-property-literals',
+      '@babel/plugin-transform-member-expression-literals',
+      '@babel/plugin-transform-reserved-words'
+    ],
+    generatorOpts: { jsescOption: { minimal: false } }
+  });
+
+  if (!result?.code) {
+    throw new Error('Babel classic JScript output missing');
+  }
+
+  const code = result.code.replace(/[^\x00-\x7f]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+  return { code, regexes };
 }
 
-function escapeStringContentsToAscii(raw: string): string {
-  let out = '';
-  for (let i = 0; i < raw.length; i++) {
-    const code = raw.charCodeAt(i);
-    if (code > 0x7e) {
-      out += '\\u' + code.toString(16).padStart(4, '0');
-    } else {
-      out += raw.charAt(i);
-    }
+export function validateClassicJScript(code: string): void {
+  if (/[^\x00-\x7f]/.test(code)) {
+    throw new Error('Classic JScript must be pure ASCII');
   }
-  return out;
+  const ast = parse(code, { ecmaVersion: 3, sourceType: 'script', allowReserved: false });
+  const visit = (value: unknown): void => {
+    if (!value || typeof value !== 'object') return;
+    if (Array.isArray(value)) {
+      value.forEach(visit);
+      return;
+    }
+    const n = value as Record<string, unknown>;
+    if (n.type === 'Literal' && n.regex) {
+      throw new Error('Unconverted JScript regex literal');
+    }
+    for (const key of Object.keys(n)) {
+      visit(n[key]);
+    }
+  };
+  visit(ast);
 }
 
-function findTrailingCommaOffset(source: string, afterPos: number, beforeClosePos: number): number {
-  for (let i = afterPos; i < beforeClosePos; i++) {
-    const ch = source.charAt(i);
-    if (ch === ',') {
-      return i;
-    }
+export function embedBase64(name: string, value: string | Uint8Array): string {
+  const encoded = (typeof value === 'string' ? Buffer.from(value, 'utf8') : Buffer.from(value)).toString('base64');
+  const chunks: string[] = [];
+  for (let i = 0; i < encoded.length; i += 4096) {
+    chunks.push(JSON.stringify(encoded.slice(i, i + 4096)));
   }
-  return -1;
+  return 'var ' + name + '=[\n' + chunks.join(',\n') + '\n].join("");\n';
 }
 
-function lowerEs5ToStrictAsciiEs3(es5Source: string): string {
-  const ast = parse(es5Source, { ecmaVersion: 5, sourceType: 'script' }) as any;
-  const edits: TextEdit[] = [];
-
-  function walk(node: any): void {
-    if (!node || typeof node !== 'object') return;
-
-    if (node.type === 'MemberExpression') {
-      if (!node.computed && node.property && node.property.type === 'Identifier') {
-        const propName: string = node.property.name;
-        if (ES3_RESERVED_WORDS.has(propName)) {
-          edits.push({
-            start: node.object.end,
-            end: node.end,
-            replacement: `[${JSON.stringify(propName)}]`
-          });
-        }
-      }
-    } else if (node.type === 'Property') {
-      if (node.kind === 'get' || node.kind === 'set') {
-        throw new Error(`ES5 getter/setter property cannot be lowered to ES3 at offset ${node.start}`);
-      }
-      if (!node.computed && node.key && node.key.type === 'Identifier') {
-        const keyName: string = node.key.name;
-        if (ES3_RESERVED_WORDS.has(keyName)) {
-          edits.push({
-            start: node.key.start,
-            end: node.key.end,
-            replacement: JSON.stringify(keyName)
-          });
-        }
-      }
-    } else if (node.type === 'ObjectExpression') {
-      const props: any[] = node.properties || [];
-      if (props.length > 0) {
-        const last = props[props.length - 1];
-        const commaIdx = findTrailingCommaOffset(es5Source, last.end, node.end - 1);
-        if (commaIdx !== -1) {
-          edits.push({ start: commaIdx, end: commaIdx + 1, replacement: '' });
-        }
-      }
-    } else if (node.type === 'ArrayExpression') {
-      const els: any[] = node.elements || [];
-      if (els.length > 0 && els[els.length - 1] !== null) {
-        const last = els[els.length - 1];
-        const commaIdx = findTrailingCommaOffset(es5Source, last.end, node.end - 1);
-        if (commaIdx !== -1) {
-          edits.push({ start: commaIdx, end: commaIdx + 1, replacement: '' });
-        }
-      }
-    } else if (node.type === 'CallExpression' || node.type === 'NewExpression') {
-      const args: any[] = node.arguments || [];
-      if (args.length > 0 && es5Source.charAt(node.end - 1) === ')') {
-        const last = args[args.length - 1];
-        const commaIdx = findTrailingCommaOffset(es5Source, last.end, node.end - 1);
-        if (commaIdx !== -1) {
-          edits.push({ start: commaIdx, end: commaIdx + 1, replacement: '' });
-        }
-      }
-    } else if (node.type === 'Literal') {
-      const rawSlice = es5Source.slice(node.start, node.end);
-      if (/[^\x00-\x7e]/.test(rawSlice)) {
-        edits.push({
-          start: node.start,
-          end: node.end,
-          replacement: escapeStringContentsToAscii(rawSlice)
-        });
-      }
-    }
-
-    for (const key of Object.keys(node)) {
-      if (key === 'type' || key === 'start' || key === 'end') continue;
-      const val = node[key];
-      if (Array.isArray(val)) {
-        for (const child of val) walk(child);
-      } else if (val && typeof val === 'object' && typeof val.type === 'string') {
-        walk(val);
-      }
-    }
-  }
-
-  walk(ast);
-
-  edits.sort((a, b) => b.start - a.start || b.end - a.end);
-  let out = es5Source;
-  let lastStart = Infinity;
-  for (const edit of edits) {
-    if (edit.end > lastStart) {
-      throw new Error(`Overlapping ES3 AST edit at [${edit.start}, ${edit.end}]`);
-    }
-    out = out.slice(0, edit.start) + edit.replacement + out.slice(edit.end);
-    lastStart = edit.start;
-  }
-
-  if (/[^\x00-\x7f]/.test(out)) {
-    out = escapeStringContentsToAscii(out);
-  }
-  return out;
-}
-
-function validateHtmlInlineScriptsEs5(filePath: string, html: string): void {
+function validateHtmlInlineScriptsEs5(html: string): void {
   const scriptRegex = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
   let match: RegExpExecArray | null;
+  let count = 0;
   while ((match = scriptRegex.exec(html)) !== null) {
+    count++;
     parse(match[1], { ecmaVersion: 5, sourceType: 'script' });
+  }
+  if (count === 0) {
+    throw new Error('Expected inline ES5 <script> in assets/index.html');
   }
 }
 
@@ -279,163 +122,220 @@ function escapeRegString(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
-function writeWindowsRegistryFiles(projectRoot: string, distDir: string): void {
-  const regDir = path.join(distDir, 'reg');
-  fs.mkdirSync(regDir, { recursive: true });
+function encodeRegUtf16LeWithBom(lines: string[]): Buffer {
+  return Buffer.from('\uFEFF' + lines.join('\r\n'), 'utf16le');
+}
 
+async function writeWindowsRegistryFiles(projectRoot: string, distDir: string): Promise<void> {
   const winRoot = toWindowsPath(projectRoot);
+  const winWscriptExe = 'C:\\Windows\\System32\\wscript.exe';
   const winCscriptPath = `${winRoot}\\dist\\transfer_cscript.js`;
-  const folderCmdRaw = `wscript //nologo //E:JScript "${winCscriptPath}" "%1"`;
-  const bgCmdRaw = `wscript //nologo //E:JScript "${winCscriptPath}" "%V"`;
+
+  // Trailing space inside "%V " prevents root drive paths like "D:\" from escaping the closing quote
+  const folderCmdRaw = `"${winWscriptExe}" //nologo //E:JScript "${winCscriptPath}" "%V "`;
+  const fileCmdRaw = `"${winWscriptExe}" //nologo //E:JScript "${winCscriptPath}" "%1"`;
+  const stopCmdRaw = `"${winWscriptExe}" //nologo //E:JScript "${winCscriptPath}" "--stop"`;
+
+  const shareTitle = '通过局域网共享此文件夹 (Win11 / iOS 7)';
+  const stopTitle = '停止局域网文件夹共享 (Win11 / iOS 7)';
+  const shareIcon = 'shell32.dll,3';
+  const stopIcon = 'shell32.dll,219';
 
   const installLines = [
     'Windows Registry Editor Version 5.00',
     '',
-    '; Windows 11 / 10 Explorer Folder Context Menu - LAN Folder Share',
-    `; Command: ${folderCmdRaw}`,
+    '; Windows 11 / 10 File Explorer Context Menu - LAN Folder Read/Write Share',
+    `; Script: ${winCscriptPath}`,
+    '; Covers: Folder, Folder Background, Library Background (Pictures/Documents), File (parent folder), and Drive.',
     '',
     '[HKEY_CURRENT_USER\\Software\\Classes\\Directory\\shell\\Windows11Ios7Transfer]',
-    '@="Share Folder via LAN (Windows 11 / iOS 7)"',
-    '"Icon"="shell32.dll,275"',
+    `@="${escapeRegString(shareTitle)}"`,
+    `"Icon"="${escapeRegString(shareIcon)}"`,
+    '"Position"="Top"',
     '',
     '[HKEY_CURRENT_USER\\Software\\Classes\\Directory\\shell\\Windows11Ios7Transfer\\command]',
     `@="${escapeRegString(folderCmdRaw)}"`,
     '',
     '[HKEY_CURRENT_USER\\Software\\Classes\\Directory\\Background\\shell\\Windows11Ios7Transfer]',
-    '@="Share Current Folder via LAN (Windows 11 / iOS 7)"',
-    '"Icon"="shell32.dll,275"',
+    `@="${escapeRegString(shareTitle)}"`,
+    `"Icon"="${escapeRegString(shareIcon)}"`,
+    '"Position"="Top"',
     '',
     '[HKEY_CURRENT_USER\\Software\\Classes\\Directory\\Background\\shell\\Windows11Ios7Transfer\\command]',
-    `@="${escapeRegString(bgCmdRaw)}"`,
+    `@="${escapeRegString(folderCmdRaw)}"`,
+    '',
+    '[HKEY_CURRENT_USER\\Software\\Classes\\Directory\\Background\\shell\\Windows11Ios7TransferStop]',
+    `@="${escapeRegString(stopTitle)}"`,
+    `"Icon"="${escapeRegString(stopIcon)}"`,
+    '"Position"="Top"',
+    '',
+    '[HKEY_CURRENT_USER\\Software\\Classes\\Directory\\Background\\shell\\Windows11Ios7TransferStop\\command]',
+    `@="${escapeRegString(stopCmdRaw)}"`,
+    '',
+    '[HKEY_CURRENT_USER\\Software\\Classes\\LibraryFolder\\Background\\shell\\Windows11Ios7Transfer]',
+    `@="${escapeRegString(shareTitle)}"`,
+    `"Icon"="${escapeRegString(shareIcon)}"`,
+    '"Position"="Top"',
+    '',
+    '[HKEY_CURRENT_USER\\Software\\Classes\\LibraryFolder\\Background\\shell\\Windows11Ios7Transfer\\command]',
+    `@="${escapeRegString(folderCmdRaw)}"`,
+    '',
+    '[HKEY_CURRENT_USER\\Software\\Classes\\LibraryFolder\\Background\\shell\\Windows11Ios7TransferStop]',
+    `@="${escapeRegString(stopTitle)}"`,
+    `"Icon"="${escapeRegString(stopIcon)}"`,
+    '"Position"="Top"',
+    '',
+    '[HKEY_CURRENT_USER\\Software\\Classes\\LibraryFolder\\Background\\shell\\Windows11Ios7TransferStop\\command]',
+    `@="${escapeRegString(stopCmdRaw)}"`,
+    '',
+    '[HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\Windows11Ios7Transfer]',
+    `@="${escapeRegString(shareTitle)}"`,
+    `"Icon"="${escapeRegString(shareIcon)}"`,
+    '"Position"="Top"',
+    '',
+    '[HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\Windows11Ios7Transfer\\command]',
+    `@="${escapeRegString(fileCmdRaw)}"`,
+    '',
+    '[HKEY_CURRENT_USER\\Software\\Classes\\Drive\\shell\\Windows11Ios7Transfer]',
+    `@="${escapeRegString(shareTitle)}"`,
+    `"Icon"="${escapeRegString(shareIcon)}"`,
+    '"Position"="Top"',
+    '',
+    '[HKEY_CURRENT_USER\\Software\\Classes\\Drive\\shell\\Windows11Ios7Transfer\\command]',
+    `@="${escapeRegString(folderCmdRaw)}"`,
     ''
   ];
 
   const uninstallLines = [
     'Windows Registry Editor Version 5.00',
     '',
-    '; Remove Windows 11 / 10 Explorer Folder Context Menu - LAN Folder Share',
+    '; Remove Windows 11 / 10 File Explorer Context Menu - LAN Folder Read/Write Share',
     '',
     '[-HKEY_CURRENT_USER\\Software\\Classes\\Directory\\shell\\Windows11Ios7Transfer]',
     '',
     '[-HKEY_CURRENT_USER\\Software\\Classes\\Directory\\Background\\shell\\Windows11Ios7Transfer]',
+    '',
+    '[-HKEY_CURRENT_USER\\Software\\Classes\\Directory\\Background\\shell\\Windows11Ios7TransferStop]',
+    '',
+    '[-HKEY_CURRENT_USER\\Software\\Classes\\LibraryFolder\\Background\\shell\\Windows11Ios7Transfer]',
+    '',
+    '[-HKEY_CURRENT_USER\\Software\\Classes\\LibraryFolder\\Background\\shell\\Windows11Ios7TransferStop]',
+    '',
+    '[-HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\Windows11Ios7Transfer]',
+    '',
+    '[-HKEY_CURRENT_USER\\Software\\Classes\\Drive\\shell\\Windows11Ios7Transfer]',
     ''
   ];
 
-  fs.writeFileSync(path.join(regDir, 'install-folder-share.reg'), installLines.join('\r\n'), 'utf8');
-  fs.writeFileSync(path.join(regDir, 'uninstall-folder-share.reg'), uninstallLines.join('\r\n'), 'utf8');
+  await writeFile(path.join(distDir, 'install-folder-share.reg'), encodeRegUtf16LeWithBom(installLines));
+  await writeFile(path.join(distDir, 'uninstall-folder-share.reg'), encodeRegUtf16LeWithBom(uninstallLines));
 }
 
-async function compile(): Promise<void> {
-  const projectRoot = process.cwd();
-  const distDir = path.join(projectRoot, 'dist');
-  fs.mkdirSync(distDir, { recursive: true });
+export async function buildRelease(options: { projectRoot?: string; outputDir?: string } = {}): Promise<void> {
+  const projectRoot = options.projectRoot ?? ROOT;
+  const distDir = options.outputDir ?? path.join(projectRoot, 'dist');
+  await mkdir(distDir, { recursive: true });
 
-  // Remove any legacy filenames from earlier branch iterations
-  for (const stale of ['iPadGallery_ios7.js', 'iPadGallery_cscript.js', 'iPadGallery.ipa']) {
-    const p = path.join(distDir, stale);
-    if (fs.existsSync(p)) fs.rmSync(p, { force: true });
+  // Ensure dist/ has zero subdirectories and no obsolete Node/legacy .js outputs
+  const existing = await readdir(distDir, { withFileTypes: true });
+  for (const entry of existing) {
+    const full = path.join(distDir, entry.name);
+    if (entry.isDirectory()) {
+      await rm(full, { recursive: true, force: true });
+      continue;
+    }
+    if (entry.name.endsWith('.js') && entry.name !== 'transfer_ios7.js' && entry.name !== 'transfer_cscript.js') {
+      await rm(full, { force: true });
+      continue;
+    }
+    if (entry.name === 'iPadGallery.ipa') {
+      await rm(full, { force: true });
+    }
   }
 
-  const albumHtmlPath = path.join(projectRoot, 'assets/album.html');
-  const loginHtmlPath = path.join(projectRoot, 'assets/login.html');
-  const albumHtml = fs.readFileSync(albumHtmlPath, 'utf8');
-  const loginHtml = fs.readFileSync(loginHtmlPath, 'utf8');
+  const indexHtmlPath = path.join(projectRoot, 'assets/index.html');
+  const htmlBytes = await readFile(indexHtmlPath);
+  if (!htmlBytes.length || htmlBytes.length > 4 * 1024 * 1024) {
+    throw new Error('Invalid embedded assets/index.html size');
+  }
+  validateHtmlInlineScriptsEs5(htmlBytes.toString('utf8'));
 
-  validateHtmlInlineScriptsEs5(albumHtmlPath, albumHtml);
-  validateHtmlInlineScriptsEs5(loginHtmlPath, loginHtml);
-
-  const defines: Record<string, string> = {
-    __EMBEDDED_ALBUM_HTML__: JSON.stringify(albumHtml),
-    __EMBEDDED_LOGIN_HTML__: JSON.stringify(loginHtml)
+  const payload = embedBase64('transferHtmlBase64', htmlBytes);
+  const define = { __TRANSFER_HTML_BASE64__: 'transferHtmlBase64' };
+  const tsEs5Plugin = {
+    name: 'ts-es5-transpile',
+    setup(api: any) {
+      api.onLoad({ filter: /\.ts$/ }, async (args: { path: string }) => ({
+        contents: ts.transpileModule(await readFile(args.path, 'utf8'), {
+          compilerOptions: {
+            target: ts.ScriptTarget.ES5,
+            module: ts.ModuleKind.ESNext
+          }
+        }).outputText,
+        loader: 'js'
+      }));
+    }
   };
 
-  // 1. Node.js CJS entrypoints
-  const nodeEntries: Record<string, string> = {
-    node: 'src/host/node.ts',
-    server: 'src/adapter/sharing.ts',
-    control: 'src/host/node.ts',
-    sync: 'src/adapter/transfer.ts',
-    pair: 'src/adapter/pairing.ts',
-    test: 'tests/gallery.ts',
-    'test-sync': 'tests/transfer.ts'
+  const common = {
+    absWorkingDir: projectRoot,
+    bundle: true,
+    platform: 'neutral' as const,
+    format: 'iife' as const,
+    mainFields: ['module', 'main'],
+    legalComments: 'none' as const,
+    define,
+    plugins: [tsEs5Plugin]
   };
 
-  await build({
-    entryPoints: nodeEntries,
-    outdir: distDir,
-    bundle: true,
-    platform: 'node',
-    format: 'cjs',
-    packages: 'external',
-    target: 'node22',
-    define: defines
-  });
-
-  // 2. Standalone iOS 7 JavaScriptCore ES5 deliverable (dist/transfer_ios7.js)
-  const ios7Bundle = await build({
-    stdin: {
-      contents: "import './src/host/ios7';",
-      resolveDir: projectRoot
-    },
-    bundle: true,
-    format: 'iife',
+  // 1. Single-file iOS 7 JavaScriptCore ES5.1 bundle (dist/transfer_ios7.js)
+  const ios7Linked = await build({
+    ...common,
+    entryPoints: ['src/host/ios7.ts'],
     write: false,
-    target: 'es2015',
-    legalComments: 'none',
-    define: defines
+    target: 'es5'
   });
+  const ios7Lowered = babel.transformSync(ios7Linked.outputFiles[0].text, {
+    babelrc: false,
+    configFile: false,
+    sourceType: 'script',
+    comments: false,
+    compact: false,
+    presets: [['@babel/preset-env', { targets: { ie: '9' }, modules: false, loose: true, useBuiltIns: false }]]
+  });
+  if (!ios7Lowered?.code) {
+    throw new Error('Babel iOS 7 ES5 output missing');
+  }
+  const ios7Code = '/* iOS 7 JavaScriptCore ES5.1 single-file bundle */\n' + payload + ios7Lowered.code + '\n';
+  parse(ios7Code, { ecmaVersion: 5, sourceType: 'script' });
+  await writeFile(path.join(distDir, 'transfer_ios7.js'), ios7Code, 'utf8');
 
-  const ios7Transpiled = ts.transpileModule(ios7Bundle.outputFiles[0].text, {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES5,
-      module: ts.ModuleKind.None,
-      removeComments: true
-    }
-  }).outputText;
-
-  parse(ios7Transpiled, { ecmaVersion: 5, sourceType: 'script' });
-  fs.writeFileSync(path.join(distDir, 'transfer_ios7.js'), ios7Transpiled, 'utf8');
-
-  // 3. Standalone Windows Script Host (cscript / wscript JScript 5.8) pure ASCII ES3 deliverable (dist/transfer_cscript.js)
-  const wshBundle = await build({
-    stdin: {
-      contents: "import './src/host/wsh';",
-      resolveDir: projectRoot
-    },
-    bundle: true,
-    format: 'iife',
+  // 2. Single-file Windows Script Host (cscript / wscript) pure ASCII ES3 bundle (dist/transfer_cscript.js)
+  const legacy = await readFile(path.join(projectRoot, 'src/host/wsh_legacy.js'), 'utf8');
+  const wshLinked = await build({
+    ...common,
+    entryPoints: ['src/host/wsh.ts'],
     write: false,
-    target: 'es2015',
-    legalComments: 'none',
-    define: defines
+    target: 'es5',
+    charset: 'ascii'
   });
+  const lowered = lowerClassicJScript(legacy + '\n' + wshLinked.outputFiles[0].text);
+  const patterns = JSON.stringify(lowered.regexes).replace(
+    /[^\x00-\x7f]/g,
+    c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')
+  );
+  const probe = '(function(){var p=' + patterns + ';for(var i=0;i<p.length;i++)new RegExp(p[i][0],p[i][1]);})();\n';
+  const cscript = '/* Classic JScript / ASCII, ES3 checked */\n' + probe + payload + lowered.code + '\n';
+  validateClassicJScript(cscript);
+  await writeFile(path.join(distDir, 'transfer_cscript.js'), cscript.replace(/\r?\n/g, '\r\n'), 'ascii');
 
-  const wshEs5 = ts.transpileModule(wshBundle.outputFiles[0].text, {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES5,
-      module: ts.ModuleKind.None,
-      removeComments: true
-    }
-  }).outputText;
-
-  const wshLegacyGlue = fs.readFileSync(path.join(projectRoot, 'src/host/wsh_legacy.js'), 'utf8');
-  const combinedWshEs5 = `${JSCRIPT_ES3_JSON_SHIM}\n${wshEs5}\n${wshLegacyGlue}`;
-  const cscriptEs3 = lowerEs5ToStrictAsciiEs3(combinedWshEs5);
-
-  if (/[^\x00-\x7f]/.test(cscriptEs3)) {
-    throw new Error('dist/transfer_cscript.js contains non-ASCII bytes after ES3 lowering');
-  }
-  if (cscriptEs3.includes('defineProperty')) {
-    throw new Error('dist/transfer_cscript.js contains forbidden ES5 Object.defineProperty');
-  }
-  parse(cscriptEs3, { ecmaVersion: 3, sourceType: 'script' });
-  fs.writeFileSync(path.join(distDir, 'transfer_cscript.js'), cscriptEs3, 'utf8');
-
-  // 4. Windows Explorer context-menu .reg files (dist/reg/)
-  writeWindowsRegistryFiles(projectRoot, distDir);
+  // 3. Flat Windows 11 Explorer .reg files directly in dist/ (UTF-16LE with BOM)
+  await writeWindowsRegistryFiles(projectRoot, distDir);
 }
 
-compile().catch(e => {
-  console.error(e);
-  process.exitCode = 1;
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  buildRelease().catch(e => {
+    console.error(e);
+    process.exitCode = 1;
+  });
+}

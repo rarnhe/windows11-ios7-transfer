@@ -36,7 +36,9 @@ export interface ShareMetaDTO {
   totalCount: number;
   totalSize: number;
   hasZip: boolean;
+  canWrite: boolean;
   host: HostKind;
+  folders?: string[];
 }
 
 export interface ShareFilesPayload extends ShareMetaDTO {
@@ -55,10 +57,20 @@ export interface AlbumConfig {
   title: string;
 }
 
+export interface WriteChunkResult {
+  fileName: string;
+  relPath: string;
+}
+
 export interface CatalogPort {
   list(root?: string): SharedItem[];
+  listFolders?(root?: string): string[];
   title(): string;
   rootDir(): string;
   hasArchive(): boolean;
+  canWrite?(): boolean;
   resolveImage?(item: SharedItem, kind: 'thumb' | 'view'): Promise<string>;
+  writeFileChunk?(relFolder: string, fileName: string, bodyBase64: string, append: boolean): WriteChunkResult;
+  createFolder?(relFolder: string): string;
+  deleteItem?(item: SharedItem): boolean;
 }

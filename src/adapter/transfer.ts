@@ -4,11 +4,13 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import { promisify } from 'node:util';
 import { pipeline } from 'node:stream/promises';
-import { Client, type SFTPWrapper } from 'ssh2';
-import type { Destination, FileDetails, PhotoSource, SyncResult, SyncTarget } from '../port/transfer';
-import { copyPhotos } from '../core/transfer';
-import { config, list, state, wifi } from './catalog';
-import { device } from './pairing';
+import { fileURLToPath } from 'node:url';
+import ssh2, { type SFTPWrapper } from 'ssh2';
+const { Client } = ssh2;
+import type { Destination, FileDetails, PhotoSource, SyncResult, SyncTarget } from '../port/transfer.ts';
+import { copyPhotos } from '../core/transfer.ts';
+import { config, list, state, wifi } from './catalog.ts';
+import { device } from './pairing.ts';
 
 function getKeyBox(): string {
   const base = process.env.LOCALAPPDATA || os.homedir();
@@ -113,7 +115,7 @@ export async function runSyncCli(): Promise<void> {
   }
 }
 
-if (require.main === module && path.basename(require.main.filename) === 'sync.js') {
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   runSyncCli().catch(e => {
     console.error(e.message);
     process.exitCode = 1;
