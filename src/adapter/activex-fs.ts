@@ -36,6 +36,7 @@ interface FileSystemObject {
   GetAbsolutePathName(path: string): string;
   CreateFolder(path: string): void;
   CopyFile(source: string, destination: string, overwrite: boolean): void;
+  MoveFile(source: string, destination: string): void;
   DeleteFolder(path: string): void;
   DeleteFile(path: string, force?: boolean): void;
   OpenTextFile(path: string, iomode?: number, create?: boolean, format?: number): { ReadAll(): string; Close(): void };
@@ -218,6 +219,38 @@ export function createWshCatalog(rootDir: string, shareTitle?: string): CatalogP
     };
   }
 
+  function commitUpload(
+    relFolder: string,
+    fileName: string,
+    tempFilePath: string,
+    append: boolean
+  ): WriteChunkResult & { appendTargetPath?: string } {
+    var cleanFolder = sanitizeRelPath(relFolder);
+    var targetDir = ensureWinFolderTree(fso, absRoot, cleanFolder);
+    var sep = targetDir.indexOf('/') >= 0 && targetDir.indexOf('\\') < 0 ? '/' : '\\';
+    var safeName = sanitizeUploadFileName(fileName);
+    var finalName = append
+      ? safeName
+      : nextCollisionFreeName(safeName, function (candidate: string) {
+          return fso.FileExists(targetDir.replace(/[\\/]+$/, '') + sep + candidate);
+        });
+    var destFull = targetDir.replace(/[\\/]+$/, '') + sep + finalName;
+    if (fso.FileExists(destFull) && (Number(fso.GetFile(destFull).Attributes) & 1024)) throw new Error('Invalid file');
+    var relPath = cleanFolder ? cleanFolder + '/' + finalName : finalName;
+    if (append) {
+      return {
+        fileName: finalName,
+        relPath: relPath,
+        appendTargetPath: destFull
+      };
+    }
+    fso.MoveFile(tempFilePath, destFull);
+    return {
+      fileName: finalName,
+      relPath: relPath
+    };
+  }
+
   function mkdirRel(relFolder: string): string {
     var cleanFolder = sanitizeRelPath(relFolder);
     if (!cleanFolder) throw new Error('Invalid folder name');
@@ -250,6 +283,7 @@ export function createWshCatalog(rootDir: string, shareTitle?: string): CatalogP
       return true;
     },
     writeFileChunk: writeChunk,
+    commitUploadFile: commitUpload,
     createFolder: mkdirRel,
     deleteItem: removeItem
   };

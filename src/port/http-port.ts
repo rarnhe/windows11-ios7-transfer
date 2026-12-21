@@ -6,6 +6,7 @@ export interface ShareRequest {
   headers: { [key: string]: string };
   bodyText: string;
   bodyBase64?: string;
+  bodyFilePath?: string;
   remoteAddress: string;
 }
 
@@ -15,6 +16,7 @@ export interface ShareResponse {
   bodyText?: string;
   bodyBase64?: string;
   filePath?: string;
+  appendTargetPath?: string;
 }
 
 export type ShareRouteHandler = (req: ShareRequest) => ShareResponse | Promise<ShareResponse>;

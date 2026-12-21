@@ -228,9 +228,11 @@ export function runHttpWorker(start: (root: string, port: number, server: ShareS
     var frame = WScript.StdIn.ReadLine().split('|');
     try {
       var url = decodeBase64Utf8(frame[1]);
+      var bodyFilePath = frame.length > 4 && frame[4] ? decodeBase64Utf8(frame[4]) : '';
       var response = handler({
         method: decodeBase64Utf8(frame[0]), url: url, path: url, query: '',
-        headers: {}, remoteAddress: frame[2], bodyText: '', bodyBase64: frame[3]
+        headers: {}, remoteAddress: frame[2], bodyText: '', bodyBase64: frame[3],
+        bodyFilePath: bodyFilePath
       }) as ShareResponse;
       var headers = '';
       for (var key in response.headers) {
@@ -238,10 +240,15 @@ export function runHttpWorker(start: (root: string, port: number, server: ShareS
           headers += key + ': ' + response.headers[key] + '\r\n';
         }
       }
-      WScript.StdOut.WriteLine([String(response.status), encodeUtf8Base64(headers),
-        encodeUtf8Base64(response.filePath || ''), response.bodyBase64 || encodeUtf8Base64(response.bodyText || '')].join('|'));
+      WScript.StdOut.WriteLine([
+        String(response.status),
+        encodeUtf8Base64(headers),
+        encodeUtf8Base64(response.filePath || ''),
+        response.bodyBase64 || encodeUtf8Base64(response.bodyText || ''),
+        encodeUtf8Base64(response.appendTargetPath || '')
+      ].join('|'));
     } catch (error) {
-      WScript.StdOut.WriteLine('500|||');
+      WScript.StdOut.WriteLine('500||||');
     }
   }
 }

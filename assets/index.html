@@ -540,7 +540,9 @@ h1{
 (function () {
   var PAGE_SIZE = 48;
   var BLOB_MAX_BYTES = 150 * 1024 * 1024;
-  var UPLOAD_CHUNK_BYTES = 2 * 1024 * 1024;
+  var UPLOAD_CHUNK_BYTES_IOS7 = 1 * 1024 * 1024;
+  var UPLOAD_STALL_TIMEOUT_MS = 30000;
+  var UPLOAD_MAX_RETRIES = 2;
   var allFiles = [];
   var extraFolders = [];
   var shownFiles = [];
@@ -585,7 +587,9 @@ h1{
     doneCount: 0,
     failedCount: 0,
     targetFolder: '',
-    xhr: null
+    xhr: null,
+    lastError: '',
+    stallTimer: null
   };
 
   function el(id) {
@@ -1164,14 +1168,34 @@ h1{
     el('btn-upload').disabled = upState.running;
   }
 
+  function clearUploadStallTimer() {
+    if (upState.stallTimer) {
+      clearInterval(upState.stallTimer);
+      upState.stallTimer = null;
+    }
+  }
+
+  function formatUploadHttpError(xhr) {
+    var msg = 'HTTP ' + String(xhr.status || 0);
+    try {
+      var data = JSON.parse(xhr.responseText || '{}');
+      if (data && data.error) {
+        msg += ': ' + String(data.error);
+      }
+    } catch (e) {}
+    return msg;
+  }
+
   function finishUploadQueue() {
+    clearUploadStallTimer();
     upState.running = false;
     upState.xhr = null;
     var total = upState.files.length;
     if (upState.cancelled) {
       updateUploadPanel('已取消上传（已完成 ' + upState.doneCount + ' / ' + total + '）', (upState.doneCount / (total || 1)) * 100, true);
     } else if (upState.failedCount > 0) {
-      updateUploadPanel('上传结束：成功 ' + upState.doneCount + ' 个，失败 ' + upState.failedCount + ' 个', 100, true);
+      var errTail = upState.lastError ? (' · 原因：' + upState.lastError) : '';
+      updateUploadPanel('上传结束：成功 ' + upState.doneCount + ' 个，失败 ' + upState.failedCount + ' 个' + errTail, 100, true);
     } else {
       updateUploadPanel('全部 ' + total + ' 个文件已写入共享目录', 100, false);
     }
@@ -1179,6 +1203,7 @@ h1{
   }
 
   function uploadNextFile() {
+    clearUploadStallTimer();
     if (upState.cancelled || !upState.running) {
       finishUploadQueue();
       return;
@@ -1193,20 +1218,49 @@ h1{
     var fileNum = upState.index + 1;
     var rawName = file.name || ('upload_' + fileNum + '.bin');
     var totalBytes = typeof file.size === 'number' ? file.size : 0;
-    var canSlice = totalBytes > UPLOAD_CHUNK_BYTES && sliceBlob(file, 0, 1) !== null;
+    var hostKind = meta.host || '';
+    var preferStream = (hostKind === 'node' || hostKind === 'wsh');
+    var useChunked = !preferStream && totalBytes > UPLOAD_CHUNK_BYTES_IOS7 && sliceBlob(file, 0, 1) !== null;
     var resolvedName = rawName;
     var offset = 0;
 
-    function sendNextChunk() {
+    function handleAttemptFailure(reason, attempt, canRetry) {
+      clearUploadStallTimer();
+      upState.xhr = null;
+      if (!upState.running || upState.cancelled) {
+        finishUploadQueue();
+        return;
+      }
+      if (canRetry && attempt < UPLOAD_MAX_RETRIES) {
+        var nextAttempt = attempt + 1;
+        var basePct = (upState.index / totalFiles) * 100;
+        var weight = 100 / totalFiles;
+        var ratio = totalBytes > 0 ? (offset / totalBytes) : 0;
+        updateUploadPanel(
+          '上传遇到问题（' + reason + '），正在重试 ' + nextAttempt + '/' + UPLOAD_MAX_RETRIES + ': ' + resolvedName,
+          basePct + ratio * weight,
+          true
+        );
+        setTimeout(function () {
+          if (upState.running && !upState.cancelled) {
+            sendNextChunk(nextAttempt);
+          } else {
+            finishUploadQueue();
+          }
+        }, 800);
+        return;
+      }
+      upState.lastError = reason;
+      upState.failedCount++;
+      upState.index++;
+      uploadNextFile();
+    }
+
+    function sendPreparedPayload(payload, chunkLen, isAppend, isFinal, attempt) {
       if (upState.cancelled || !upState.running) {
         finishUploadQueue();
         return;
       }
-
-      var isAppend = offset > 0;
-      var end = canSlice ? Math.min(offset + UPLOAD_CHUNK_BYTES, totalBytes) : totalBytes;
-      var payload = canSlice ? sliceBlob(file, offset, end) : file;
-      var chunkLen = canSlice ? (end - offset) : totalBytes;
 
       var fileBasePct = (upState.index / totalFiles) * 100;
       var fileWeight = 100 / totalFiles;
@@ -1220,21 +1274,48 @@ h1{
 
       var url = 'api/upload?name=' + encodeURIComponent(resolvedName) +
         '&folder=' + encodeURIComponent(upState.targetFolder) +
-        '&append=' + (isAppend ? '1' : '0');
+        '&append=' + (isAppend ? '1' : '0') +
+        '&final=' + (isFinal ? '1' : '0');
 
       var xhr = new XMLHttpRequest();
+      var attemptStart = (new Date()).getTime();
+      var lastProgressAt = attemptStart;
+      var lastLoaded = 0;
+      var wasStalled = false;
+      var canRetry = !useChunked || offset === 0;
+
       upState.xhr = xhr;
       xhr.open('POST', url, true);
       xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+
+      clearUploadStallTimer();
+      upState.stallTimer = setInterval(function () {
+        if (!upState.running || upState.cancelled || upState.xhr !== xhr) {
+          clearUploadStallTimer();
+          return;
+        }
+        var now = (new Date()).getTime();
+        if (now - lastProgressAt > UPLOAD_STALL_TIMEOUT_MS) {
+          wasStalled = true;
+          clearUploadStallTimer();
+          try { xhr.abort(); } catch (e) {}
+        }
+      }, 2000);
 
       if (xhr.upload) {
         xhr.upload.onprogress = function (evt) {
           if (!upState.running || upState.cancelled) { return; }
           if (evt && evt.lengthComputable && totalBytes > 0) {
+            if (evt.loaded > lastLoaded) {
+              lastLoaded = evt.loaded;
+              lastProgressAt = (new Date()).getTime();
+            }
             var sent = Math.min(offset + evt.loaded, totalBytes);
             var r = sent / totalBytes;
+            var elapsedSec = ((new Date()).getTime() - attemptStart) / 1000;
+            var speedText = (elapsedSec > 0.2 && evt.loaded > 0) ? (' · ' + formatBytes(evt.loaded / elapsedSec) + '/s') : '';
             updateUploadPanel(
-              '正在上传 ' + fileNum + ' / ' + totalFiles + ': ' + resolvedName + ' (' + formatBytes(sent) + ' / ' + formatBytes(totalBytes) + ')',
+              '正在上传 ' + fileNum + ' / ' + totalFiles + ': ' + resolvedName + ' (' + formatBytes(sent) + ' / ' + formatBytes(totalBytes) + speedText + ')',
               fileBasePct + r * fileWeight,
               false
             );
@@ -1243,6 +1324,7 @@ h1{
       }
 
       xhr.onload = function () {
+        clearUploadStallTimer();
         upState.xhr = null;
         if (!upState.running || upState.cancelled) {
           finishUploadQueue();
@@ -1257,47 +1339,77 @@ h1{
           } catch (e) {}
 
           offset += chunkLen;
-          if (canSlice && offset < totalBytes) {
-            sendNextChunk();
+          if (useChunked && offset < totalBytes) {
+            sendNextChunk(0);
             return;
           }
           upState.doneCount++;
           upState.index++;
           uploadNextFile();
         } else {
-          upState.failedCount++;
-          upState.index++;
-          uploadNextFile();
+          handleAttemptFailure(formatUploadHttpError(xhr), attempt, canRetry);
         }
       };
 
       xhr.onerror = function () {
-        upState.xhr = null;
-        if (!upState.running || upState.cancelled) {
-          finishUploadQueue();
-          return;
-        }
-        upState.failedCount++;
-        upState.index++;
-        uploadNextFile();
+        handleAttemptFailure('网络连接中断', attempt, canRetry);
       };
 
       xhr.onabort = function () {
+        clearUploadStallTimer();
         upState.xhr = null;
+        if (wasStalled && upState.running && !upState.cancelled) {
+          handleAttemptFailure('传输停滞超时', attempt, canRetry);
+          return;
+        }
         finishUploadQueue();
       };
 
       try {
         xhr.send(payload);
       } catch (err) {
-        upState.xhr = null;
-        upState.failedCount++;
-        upState.index++;
-        uploadNextFile();
+        handleAttemptFailure('发送失败', attempt, canRetry);
       }
     }
 
-    sendNextChunk();
+    function sendNextChunk(attempt) {
+      if (upState.cancelled || !upState.running) {
+        finishUploadQueue();
+        return;
+      }
+
+      var isAppend = useChunked && offset > 0;
+      var end = useChunked ? Math.min(offset + UPLOAD_CHUNK_BYTES_IOS7, totalBytes) : totalBytes;
+      var isFinal = !useChunked || end >= totalBytes;
+      var chunkLen = useChunked ? (end - offset) : totalBytes;
+
+      if (!useChunked) {
+        sendPreparedPayload(file, chunkLen, false, true, attempt);
+        return;
+      }
+
+      var blobSlice = sliceBlob(file, offset, end);
+      if (typeof window.FileReader === 'function') {
+        try {
+          var reader = new window.FileReader();
+          reader.onload = function () {
+            if (!upState.running || upState.cancelled) {
+              finishUploadQueue();
+              return;
+            }
+            sendPreparedPayload(reader.result, chunkLen, isAppend, isFinal, attempt);
+          };
+          reader.onerror = function () {
+            sendPreparedPayload(blobSlice, chunkLen, isAppend, isFinal, attempt);
+          };
+          reader.readAsArrayBuffer(blobSlice);
+          return;
+        } catch (e) {}
+      }
+      sendPreparedPayload(blobSlice, chunkLen, isAppend, isFinal, attempt);
+    }
+
+    sendNextChunk(0);
   }
 
   function startUploadFiles(fileList) {
@@ -1309,6 +1421,7 @@ h1{
     }
     if (!arr.length) { return; }
 
+    clearUploadStallTimer();
     upState.running = true;
     upState.cancelled = false;
     upState.files = arr;
@@ -1317,11 +1430,13 @@ h1{
     upState.failedCount = 0;
     upState.targetFolder = activeFolder || '';
     upState.xhr = null;
+    upState.lastError = '';
     uploadNextFile();
   }
 
   function cancelUploadQueue() {
     if (!upState.running) { return; }
+    clearUploadStallTimer();
     upState.cancelled = true;
     if (upState.xhr) {
       try { upState.xhr.abort(); } catch (e) {}

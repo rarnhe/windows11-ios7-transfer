@@ -237,6 +237,7 @@ function makeMockFso(baseTempDir: string) {
     GetParentFolderName: (p: string) => path.dirname(p),
     GetAbsolutePathName: (p: string) => path.resolve(p),
     CreateFolder: (p: string) => fs.mkdirSync(p, { recursive: true }),
+    MoveFile: (src: string, dst: string) => fs.renameSync(src, dst),
     DeleteFile: (p: string) => fs.unlinkSync(p),
     OpenTextFile: (p: string) => {
       const content = fs.readFileSync(p, 'utf8');
@@ -513,10 +514,33 @@ function testWshEs3Sandbox(sampleDir: string): void {
     assert(config.bom);
     assert(!code.includes('powershell.exe'));
     assert(code.includes('TcpListener'));
+    assert(code.includes('FileStream'));
+    assert(code.includes('ReceiveTimeout = 30000'));
+    assert(!code.includes('ReceiveTimeout = 5000'));
+
+    const streamTmp0 = path.join(tempWork, '.upload-stream-0.part');
+    const streamTmp1 = path.join(tempWork, '.upload-stream-1.part');
+    const largeUploadBuf = Buffer.alloc(2.5 * 1024 * 1024, 0x5a);
+    fs.writeFileSync(streamTmp0, largeUploadBuf);
+    fs.writeFileSync(streamTmp1, Buffer.from('tail'));
 
     const frames = [
       Buffer.from(sampleDir).toString('base64') + '|8787|127.0.0.1',
-      'R0VU|Lw==|127.0.0.1|'
+      'R0VU|Lw==|127.0.0.1|',
+      [
+        Buffer.from('POST').toString('base64'),
+        Buffer.from('/api/upload?name=streamed.bin&folder=StreamDir&append=0&final=1').toString('base64'),
+        '127.0.0.1',
+        '',
+        Buffer.from(streamTmp0).toString('base64')
+      ].join('|'),
+      [
+        Buffer.from('POST').toString('base64'),
+        Buffer.from('/api/upload?name=streamed.bin&folder=StreamDir&append=1&final=1').toString('base64'),
+        '127.0.0.1',
+        '',
+        Buffer.from(streamTmp1).toString('base64')
+      ].join('|')
     ];
     const replies: string[] = [];
     const worker = makeEs3VmBase({
@@ -531,11 +555,30 @@ function testWshEs3Sandbox(sampleDir: string): void {
     vm.runInContext(code, worker);
     assert.equal(replies[0], 'READY');
     assert(Buffer.from(replies[1].split('|')[3], 'base64').toString().includes('btn-upload'));
+
+    // Verify 5-field streaming commit (append=0 moved atomically via MoveFile, empty 5th field)
+    const r0 = replies[2].split('|');
+    assert.equal(r0[0], '200');
+    assert.equal(r0.length, 5);
+    assert.equal(r0[4], '');
+    const movedDest = path.join(sampleDir, 'StreamDir', 'streamed.bin');
+    assert(fs.existsSync(movedDest), 'Expected temp upload to be moved via FSO MoveFile');
+    assert.equal(fs.statSync(movedDest).size, largeUploadBuf.length);
+    assert(!fs.existsSync(streamTmp0), 'Expected source temp file to be moved away');
+
+    // Verify 5-field streaming append (append=1 returns appendTargetPath in 5th field for .NET FileStream)
+    const r1 = replies[3].split('|');
+    assert.equal(r1[0], '200');
+    assert.equal(r1.length, 5);
+    assert.equal(Buffer.from(r1[4], 'base64').toString(), movedDest);
+    assert(fs.existsSync(streamTmp1), 'Expected append temp file to stay for .NET FileStream copy');
+    fs.unlinkSync(movedDest);
+    fs.rmdirSync(path.join(sampleDir, 'StreamDir'));
   } finally {
     fs.rmSync(tempWork, { recursive: true, force: true });
   }
 
-  console.log('Windows WSH ES3 single-file bundle OK: ASCII, ES3, embedded index.html, Read/Write');
+  console.log('Windows WSH ES3 single-file bundle OK: ASCII, ES3, embedded index.html, Read/Write, FileStream worker');
 }
 
 function main(): void {

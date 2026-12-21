@@ -1,7 +1,9 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { pipeline } from 'node:stream';
+import { pipeline as pipelineAsync } from 'node:stream/promises';
 import yazl from 'yazl';
 const { ZipFile } = yazl;
 import QR from 'qrcode';
@@ -17,10 +19,53 @@ import {
   parseQueryParam
 } from '../shared/media.ts';
 import { isTrustedLanClient, normalizeIpv4 } from '../shared/pairing.ts';
-import { config, getAssetPath, image, list, listFolders, listPhysicalLanInterfaces, uploadTarget, createNodeCatalog, state, wifi } from './node-fs.ts';
+import {
+  config,
+  getAssetPath,
+  image,
+  list,
+  listFolders,
+  listPhysicalLanInterfaces,
+  resolveSafeSubdir,
+  uploadTarget,
+  createNodeCatalog,
+  state,
+  wifi
+} from './node-fs.ts';
 
 const HTML_MIME = 'text/html; charset=utf-8';
 const JSON_MIME = 'application/json; charset=utf-8';
+
+async function streamRequestToFile(
+  req: http.IncomingMessage,
+  filePath: string,
+  flags: 'w' | 'a',
+  idleMs = 30000
+): Promise<void> {
+  let idleTimer: NodeJS.Timeout | undefined;
+  const resetIdle = (): void => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      req.destroy(new Error('Upload idle timeout'));
+    }, idleMs);
+  };
+  resetIdle();
+  req.on('data', resetIdle);
+  const ws = fs.createWriteStream(filePath, { flags });
+  const closed = new Promise<void>(resolve => {
+    ws.once('close', () => resolve());
+  });
+  try {
+    await pipelineAsync(req, ws);
+    await closed;
+  } catch (err) {
+    await closed;
+    throw err;
+  } finally {
+    req.off('data', resetIdle);
+    if (idleTimer) clearTimeout(idleTimer);
+  }
+}
 
 function txt(code: number, res: http.ServerResponse, data = '', type = 'text/plain; charset=utf-8'): void {
   res.writeHead(code, { 'Content-Type': type, 'Content-Length': Buffer.byteLength(data) });
@@ -135,18 +180,59 @@ export function build(
           const rawName = parseQueryParam(queryStr, 'name') || 'upload.bin';
           const rawFolder = parseQueryParam(queryStr, 'folder');
           const isAppend = parseQueryParam(queryStr, 'append') === '1';
+          const isFinal = parseQueryParam(queryStr, 'final') !== '0';
 
-          const {cleanFolder, finalName, destFull} = uploadTarget(rootDir, rawFolder, rawName, isAppend);
+          if (!isAppend && isFinal) {
+            const { cleanFolder, targetDir } = resolveSafeSubdir(rootDir, rawFolder);
+            fs.mkdirSync(targetDir, { recursive: true });
+            const tmpFull = path.join(targetDir, `.upload-${process.pid}-${crypto.randomBytes(6).toString('hex')}.part`);
+            let finalName = '';
+            try {
+              await streamRequestToFile(req, tmpFull, 'w');
+              const target = uploadTarget(rootDir, rawFolder, rawName, false);
+              finalName = target.finalName;
+              fs.renameSync(tmpFull, target.destFull);
+            } catch (err) {
+              try {
+                if (fs.existsSync(tmpFull)) fs.unlinkSync(tmpFull);
+              } catch {
+                // Ignore temp cleanup failure
+              }
+              console.error('[upload]', err);
+              if (!res.headersSent) {
+                return txt(
+                  500,
+                  res,
+                  JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Upload failed' }),
+                  JSON_MIME
+                );
+              }
+              return;
+            }
+            refresh();
+            const relPath = cleanFolder ? `${cleanFolder}/${finalName}` : finalName;
+            return txt(200, res, JSON.stringify({ ok: true, fileName: finalName, relPath }), JSON_MIME);
+          }
 
-          await new Promise<void>((resolve, reject) => {
-            const ws = fs.createWriteStream(destFull, { flags: isAppend ? 'a' : 'w' });
-            req.on('error', reject);
-            ws.on('error', reject);
-            ws.on('finish', () => resolve());
-            req.pipe(ws);
-          });
+          const { cleanFolder, finalName, destFull } = uploadTarget(rootDir, rawFolder, rawName, isAppend);
+          try {
+            await streamRequestToFile(req, destFull, isAppend ? 'a' : 'w');
+          } catch (err) {
+            console.error('[upload]', err);
+            if (!res.headersSent) {
+              return txt(
+                500,
+                res,
+                JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Upload failed' }),
+                JSON_MIME
+              );
+            }
+            return;
+          }
 
-          refresh();
+          if (isFinal) {
+            refresh();
+          }
           const relPath = cleanFolder ? `${cleanFolder}/${finalName}` : finalName;
           return txt(200, res, JSON.stringify({ ok: true, fileName: finalName, relPath }), JSON_MIME);
         }
@@ -293,7 +379,8 @@ export function build(
       });
       if (req.method === 'HEAD') return res.end();
       pipeline(fs.createReadStream(file), res, () => {});
-    } catch {
+    } catch (err) {
+      console.error('[http]', err);
       if (!res.headersSent) txt(500, res, '请求处理失败');
       else res.destroy();
     }
@@ -301,7 +388,7 @@ export function build(
 
   server.once('close', () => clearTimeout(closing));
   server.maxConnections = 24;
-  server.requestTimeout = 120000;
+  server.requestTimeout = 0;
   server.headersTimeout = 15000;
 
   return { server, url: `http://${nic.address}:${port}/` };

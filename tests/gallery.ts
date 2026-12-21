@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
@@ -107,6 +108,74 @@ async function main(): Promise<void> {
       const delRes = await fetch(`${url}api/delete?id=${dto.id}`, { method: 'POST' });
       assert.equal(delRes.status, 200);
     }
+
+    // 4b. Large >2 MB single-shot streaming upload (atomic .part -> rename) + abort cleanup
+    const uploadDirFull = path.join(config.source, '2026-上传测试');
+    const largeBuf = crypto.randomBytes(3.5 * 1024 * 1024);
+    const largeHash = crypto.createHash('sha256').update(largeBuf).digest('hex');
+    const largeRes = await fetch(
+      `${url}api/upload?name=${encodeURIComponent('large.bin')}&folder=${encodeURIComponent('2026-上传测试')}&append=0&final=1`,
+      { method: 'POST', body: largeBuf }
+    );
+    assert.equal(largeRes.status, 200);
+    const largeJson = (await largeRes.json()) as { ok: boolean; fileName: string; relPath: string };
+    assert.equal(largeJson.ok, true);
+    assert.equal(largeJson.fileName, 'large.bin');
+    const afterLarge = (await (await fetch(`${url}api/files`)).json()) as {
+      files: Array<{ id: string; name: string; downloadUrl: string }>;
+    };
+    const largeDto = afterLarge.files.find(f => f.name === '2026-上传测试/large.bin');
+    assert(largeDto, 'Large streamed file missing from /api/files');
+    const downloadedLarge = await data(`${url}${largeDto.downloadUrl}`);
+    assert.equal(crypto.createHash('sha256').update(downloadedLarge).digest('hex'), largeHash);
+    assert.equal(fs.readdirSync(uploadDirFull).filter(f => f.endsWith('.part')).length, 0);
+    assert.equal((await fetch(`${url}api/delete?id=${largeDto.id}`, { method: 'POST' })).status, 200);
+
+    // 4c. Chunked upload with final=0 followed by append=1&final=1
+    const c0 = await fetch(
+      `${url}api/upload?name=${encodeURIComponent('chunked.bin')}&folder=${encodeURIComponent('2026-上传测试')}&append=0&final=0`,
+      { method: 'POST', body: Buffer.from('alpha-') }
+    );
+    assert.equal(c0.status, 200);
+    const c1 = await fetch(
+      `${url}api/upload?name=${encodeURIComponent('chunked.bin')}&folder=${encodeURIComponent('2026-上传测试')}&append=1&final=1`,
+      { method: 'POST', body: Buffer.from('omega') }
+    );
+    assert.equal(c1.status, 200);
+    const afterChunked = (await (await fetch(`${url}api/files`)).json()) as {
+      files: Array<{ id: string; name: string; downloadUrl: string }>;
+    };
+    const chunkedDto = afterChunked.files.find(f => f.name === '2026-上传测试/chunked.bin');
+    assert(chunkedDto, 'Chunked file missing from /api/files');
+    assert.equal((await data(`${url}${chunkedDto.downloadUrl}`)).toString('utf8'), 'alpha-omega');
+    assert.equal((await fetch(`${url}api/delete?id=${chunkedDto.id}`, { method: 'POST' })).status, 200);
+
+    // 4d. Aborted single-shot upload must leave neither target file nor .upload-*.part behind
+    await new Promise<void>(resolve => {
+      const abortReq = http.request(
+        {
+          hostname: '127.0.0.1',
+          port: addr.port,
+          path: `/api/upload?name=${encodeURIComponent('aborted.bin')}&folder=${encodeURIComponent('2026-上传测试')}&append=0&final=1`,
+          method: 'POST',
+          headers: { 'Content-Length': String(2 * 1024 * 1024) }
+        },
+        () => resolve()
+      );
+      abortReq.on('error', () => resolve());
+      abortReq.write(Buffer.alloc(64 * 1024, 0x41));
+      setTimeout(() => {
+        abortReq.destroy();
+        resolve();
+      }, 40);
+    });
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert(!fs.existsSync(path.join(uploadDirFull, 'aborted.bin')), 'Aborted upload must not create final file');
+    assert.equal(
+      fs.readdirSync(uploadDirFull).filter(f => f.startsWith('.upload-') && f.endsWith('.part')).length,
+      0,
+      'Aborted upload must clean up .part temp file'
+    );
 
     // 5. Read flow: verify initial catalog items, image previews, Range header, and ZIP archive
     const apiRes = await fetch(`${url}api/files`);

@@ -22,6 +22,12 @@ export interface SimpleRouterOptions {
   listItems: () => SharedItem[];
   listFolders?: () => string[];
   writeFileChunk?: (relFolder: string, fileName: string, bodyBase64: string, append: boolean) => WriteChunkResult;
+  commitUploadFile?: (
+    relFolder: string,
+    fileName: string,
+    tempFilePath: string,
+    append: boolean
+  ) => WriteChunkResult & { appendTargetPath?: string };
   createFolder?: (relFolder: string) => string;
   deleteItem?: (item: SharedItem) => boolean;
   albumTemplate: string;
@@ -29,7 +35,7 @@ export interface SimpleRouterOptions {
 
 export function createSimpleShareRouter(opts: SimpleRouterOptions): (req: ShareRequest) => ShareResponse {
   var cachedMap: { [id: string]: SharedItem } = {};
-  var canWrite = Boolean(opts.writeFileChunk);
+  var canWrite = Boolean(opts.writeFileChunk || opts.commitUploadFile);
 
   function refresh(): SharedItem[] {
     var items = opts.listItems();
@@ -63,6 +69,38 @@ export function createSimpleShareRouter(opts: SimpleRouterOptions): (req: ShareR
     // ===== WRITE Endpoints (POST) =====
     if (method === 'POST') {
       if (rawPath === '/api/upload') {
+        var rawName = parseQueryParam(queryStr, 'name');
+        var rawFolder = parseQueryParam(queryStr, 'folder');
+        var isAppend = parseQueryParam(queryStr, 'append') === '1';
+        var isFinal = parseQueryParam(queryStr, 'final') !== '0';
+        var cleanName = sanitizeUploadFileName(rawName || 'upload.bin');
+        var cleanFolder = sanitizeRelPath(rawFolder);
+
+        if (req.bodyFilePath && opts.commitUploadFile) {
+          try {
+            var committed = opts.commitUploadFile(cleanFolder, cleanName, req.bodyFilePath, isAppend);
+            if (isFinal && !committed.appendTargetPath) {
+              refresh();
+            }
+            return {
+              status: 200,
+              headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
+              bodyText: toJsonEs3({
+                ok: true,
+                fileName: committed.fileName,
+                relPath: committed.relPath
+              }),
+              appendTargetPath: committed.appendTargetPath || ''
+            };
+          } catch (commitErr) {
+            return {
+              status: 500,
+              headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
+              bodyText: toJsonEs3({ ok: false, error: String((commitErr as Error)?.message || commitErr) })
+            };
+          }
+        }
+
         if (!opts.writeFileChunk) {
           return {
             status: 403,
@@ -70,11 +108,6 @@ export function createSimpleShareRouter(opts: SimpleRouterOptions): (req: ShareR
             bodyText: '{"ok":false,"error":"Write disabled"}'
           };
         }
-        var rawName = parseQueryParam(queryStr, 'name');
-        var rawFolder = parseQueryParam(queryStr, 'folder');
-        var isAppend = parseQueryParam(queryStr, 'append') === '1';
-        var cleanName = sanitizeUploadFileName(rawName || 'upload.bin');
-        var cleanFolder = sanitizeRelPath(rawFolder);
         var b64 = typeof req.bodyBase64 === 'string'
           ? req.bodyBase64
           : req.bodyText
@@ -82,7 +115,9 @@ export function createSimpleShareRouter(opts: SimpleRouterOptions): (req: ShareR
           : '';
         try {
           var saved = opts.writeFileChunk(cleanFolder, cleanName, b64, isAppend);
-          refresh();
+          if (isFinal) {
+            refresh();
+          }
           return {
             status: 200,
             headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
