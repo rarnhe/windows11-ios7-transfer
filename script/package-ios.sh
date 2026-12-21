@@ -127,8 +127,15 @@ ln -sfn "$THEOS/sdks/iPhoneOS11.4.sdk/System/Library/Frameworks/JavaScriptCore.f
 
 make FINALPACKAGE=1 all
 
-app=$(find .theos -type d -name "Transfer.app" | head -1)
-daemon_bin=$(find .theos -type f -name "jsc_daemon" | head -1)
+app=".theos/obj/Transfer.app"
+if [ ! -f "$app/Transfer" ]; then
+  app=$(find .theos/obj -maxdepth 3 -type d -name "Transfer.app" ! -path "*.dSYM*" | sort | sed -n '1p')
+fi
+
+daemon_bin=".theos/obj/jsc_daemon"
+if [ ! -f "$daemon_bin" ]; then
+  daemon_bin=$(find .theos/obj -maxdepth 3 -type f -name "jsc_daemon" ! -path "*.dSYM*" | sort | sed -n '1p')
+fi
 
 if [ -z "$app" ] || [ ! -f "$app/Transfer" ]; then
   echo "Error: compiled Transfer.app/Transfer binary not found" >&2
