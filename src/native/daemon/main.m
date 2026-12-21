@@ -33,8 +33,25 @@ static NSString *StatePath(void) {
     return [BaseDir() stringByAppendingPathComponent:@".state"];
 }
 
+static NSString *PidPath(void) {
+    return [BaseDir() stringByAppendingPathComponent:@"daemon.pid"];
+}
+
+static void WriteDaemonPid(void) {
+    NSString *pidStr = [NSString stringWithFormat:@"%d\n", (int)getpid()];
+    [pidStr writeToFile:PidPath() atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
 static NSString *MainScriptPath(void) {
-    return [BaseDir() stringByAppendingPathComponent:@"main.js"];
+    NSString *primary = [BaseDir() stringByAppendingPathComponent:@"main.js"];
+    if ([[NSFileManager defaultManager] fileExistsAtPath:primary]) {
+        return primary;
+    }
+    NSString *fallback = @"/Applications/Transfer.app/daemon/main.js";
+    if ([[NSFileManager defaultManager] fileExistsAtPath:fallback]) {
+        return fallback;
+    }
+    return primary;
 }
 
 static NSString *LogPath(void) {
@@ -1288,6 +1305,9 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
     NSString *script = [NSString stringWithContentsOfFile:scriptPath encoding:NSUTF8StringEncoding error:&err];
     if (!script) {
         AppendLog([NSString stringWithFormat:@"Cannot load %@: %@", scriptPath, err.localizedDescription ?: @"missing"]);
+        self.running = NO;
+        ReleasePowerAssertion();
+        PostStateSync(0);
         return;
     }
 
@@ -1311,6 +1331,15 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
             };
             [startFn callWithArguments:@[opts]];
         }
+    }
+
+    if (self.listenFD < 0) {
+        AppendLog(@"HTTP server failed to bind port 8787; reverting state to stopped");
+        self.running = NO;
+        self.context = nil;
+        ReleasePowerAssertion();
+        PostStateSync(0);
+        return;
     }
     PostStateSync(1);
 }
@@ -1344,27 +1373,52 @@ int main(int argc, char *argv[]) {
     @autoreleasepool {
         signal(SIGPIPE, SIG_IGN);
         EnsureBaseDir();
+        WriteDaemonPid();
 
         dispatch_queue_t jscQueue = dispatch_queue_create("com.local.jsc.queue", DISPATCH_QUEUE_SERIAL);
         TransferDaemon *daemon = [[TransferDaemon alloc] initWithQueue:jscQueue];
 
         uint64_t initialState = ReadPersistedState();
         int notifyToken = 0;
+        int startToken = 0;
+        int stopToken = 0;
 
         uint32_t status = notify_register_dispatch("com.local.jsc.toggle", &notifyToken, jscQueue, ^(int token) {
             uint64_t rawState = 0;
-            notify_get_state(token, &rawState);
-            uint64_t normalized = (rawState != 0) ? 1 : 0;
+            uint32_t gst = notify_get_state(token, &rawState);
+            uint64_t normalized = (gst == NOTIFY_STATUS_OK) ? ((rawState != 0) ? 1 : 0) : ReadPersistedState();
             WritePersistedState(normalized);
 
             if (normalized == 1) {
-                if (!daemon.running) {
+                if (!daemon.running || daemon.listenFD < 0) {
                     [daemon startWithUserToggle:YES];
                 }
             } else {
                 if (daemon.running) {
                     [daemon stop];
                 }
+            }
+        });
+
+        notify_register_dispatch("com.local.jsc.start", &startToken, jscQueue, ^(int token) {
+            (void)token;
+            WritePersistedState(1);
+            if (status == NOTIFY_STATUS_OK) {
+                notify_set_state(notifyToken, 1);
+            }
+            if (!daemon.running || daemon.listenFD < 0) {
+                [daemon startWithUserToggle:YES];
+            }
+        });
+
+        notify_register_dispatch("com.local.jsc.stop", &stopToken, jscQueue, ^(int token) {
+            (void)token;
+            WritePersistedState(0);
+            if (status == NOTIFY_STATUS_OK) {
+                notify_set_state(notifyToken, 0);
+            }
+            if (daemon.running) {
+                [daemon stop];
             }
         });
 
@@ -1376,8 +1430,8 @@ int main(int argc, char *argv[]) {
         }
         PostStateSync(initialState);
 
-        AppendLog([NSString stringWithFormat:@"jsc_daemon initialized (uid=%d, bootState=%llu)",
-                   (int)getuid(), (unsigned long long)initialState]);
+        AppendLog([NSString stringWithFormat:@"jsc_daemon initialized (pid=%d, uid=%d, bootState=%llu)",
+                   (int)getpid(), (int)getuid(), (unsigned long long)initialState]);
 
         if (initialState == 1) {
             dispatch_async(jscQueue, ^{

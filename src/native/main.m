@@ -2,6 +2,8 @@
 #import <AudioToolbox/AudioToolbox.h>
 #include <notify.h>
 #include <stdlib.h>
+#include <spawn.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <sys/select.h>
 #include <sys/time.h>
@@ -11,6 +13,29 @@
 #include <unistd.h>
 #include <errno.h>
 #include <string.h>
+
+extern char **environ;
+
+static NSString *const kBaseDirPath = @"/var/mobile/JSCTools";
+static NSString *const kStateFilePath = @"/var/mobile/JSCTools/.state";
+static NSString *const kDaemonPidPath = @"/var/mobile/JSCTools/daemon.pid";
+static NSString *const kDaemonBinPath = @"/usr/local/bin/jsc_daemon";
+
+static BOOL ReadDiskState(void) {
+    NSString *raw = [NSString stringWithContentsOfFile:kStateFilePath encoding:NSUTF8StringEncoding error:nil];
+    if (!raw) return NO;
+    NSString *trimmed = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return [trimmed isEqualToString:@"1"];
+}
+
+static void WriteDiskState(uint64_t state) {
+    [[NSFileManager defaultManager] createDirectoryAtPath:kBaseDirPath
+                              withIntermediateDirectories:YES
+                                               attributes:nil
+                                                    error:nil];
+    NSString *val = (state != 0) ? @"1" : @"0";
+    [val writeToFile:kStateFilePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
 
 static BOOL ProbeLocalPort8787(void) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -37,7 +62,7 @@ static BOOL ProbeLocalPort8787(void) {
         FD_SET(fd, &wfds);
         struct timeval tv;
         tv.tv_sec = 0;
-        tv.tv_usec = 150000;
+        tv.tv_usec = 80000;
         int sel = select(fd + 1, NULL, &wfds, NULL, &tv);
         if (sel > 0) {
             int soErr = 0;
@@ -50,6 +75,36 @@ static BOOL ProbeLocalPort8787(void) {
 
     close(fd);
     return ok;
+}
+
+static BOOL IsDaemonProcessAlive(void) {
+    NSString *raw = [NSString stringWithContentsOfFile:kDaemonPidPath encoding:NSUTF8StringEncoding error:nil];
+    if (!raw) return NO;
+    int pid = [raw intValue];
+    if (pid <= 1) return NO;
+    return (kill((pid_t)pid, 0) == 0 || errno == EPERM);
+}
+
+static void EnsureDaemonRunning(void) {
+    if (ProbeLocalPort8787() || IsDaemonProcessAlive()) {
+        return;
+    }
+
+    NSString *bundledBin = [[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:@"daemon/jsc_daemon"];
+    const char *candidates[2] = {
+        [kDaemonBinPath UTF8String],
+        [bundledBin UTF8String]
+    };
+
+    for (int i = 0; i < 2; i++) {
+        const char *binPath = candidates[i];
+        if (!binPath || access(binPath, X_OK) != 0) continue;
+        pid_t pid = 0;
+        char *argv[] = { (char *)binPath, NULL };
+        if (posix_spawn(&pid, binPath, NULL, NULL, argv, environ) == 0) {
+            return;
+        }
+    }
 }
 
 static void SuspendAndExit(UIApplication *application, double delaySec) {
@@ -72,16 +127,21 @@ static void SuspendAndExit(UIApplication *application, double delaySec) {
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     int token = 0;
-    uint64_t currentState = 0;
+    uint64_t currentState = ReadDiskState() ? 1 : 0;
     uint32_t regStatus = notify_register_check("com.local.jsc.toggle", &token);
     if (regStatus == NOTIFY_STATUS_OK) {
-        notify_get_state(token, &currentState);
+        uint64_t nState = 0;
+        if (notify_get_state(token, &nState) == NOTIFY_STATUS_OK && nState != 0) {
+            currentState = 1;
+        }
     }
 
     uint64_t nextState = (currentState == 0) ? 1 : 0;
+    WriteDiskState(nextState);
     if (regStatus == NOTIFY_STATUS_OK) {
         notify_set_state(token, nextState);
     }
+    notify_post(nextState != 0 ? "com.local.jsc.start" : "com.local.jsc.stop");
     notify_post("com.local.jsc.toggle");
 
     application.applicationIconBadgeNumber = 0;
@@ -89,23 +149,24 @@ static void SuspendAndExit(UIApplication *application, double delaySec) {
 
     if (nextState == 1) {
         dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-            for (int attempt = 0; attempt < 15; attempt++) {
+            EnsureDaemonRunning();
+            for (int attempt = 0; attempt < 7; attempt++) {
                 if (ProbeLocalPort8787()) {
                     break;
                 }
-                usleep(100000);
+                usleep(50000);
             }
             dispatch_async(dispatch_get_main_queue(), ^{
                 NSURL *url = [NSURL URLWithString:@"http://127.0.0.1:8787/"];
                 [application openURL:url];
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                     exit(0);
                 });
             });
         });
     } else {
         dispatch_async(dispatch_get_main_queue(), ^{
-            SuspendAndExit(application, 0.15);
+            SuspendAndExit(application, 0.1);
         });
     }
 

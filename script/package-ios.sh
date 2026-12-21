@@ -331,6 +331,7 @@ chown root:wheel \
   /usr/local/bin/jsc_daemon \
   /Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib \
   /Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist 2>/dev/null || true
+chown -R root:wheel /Applications/Transfer.app 2>/dev/null || true
 chmod 0644 \
   /Library/LaunchDaemons/com.local.jscdaemon.plist \
   /Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist
@@ -358,7 +359,9 @@ EOF
   chmod 0644 "$debroot/DEBIAN/control"
 
   deb_name="com.local.transfer_1.0.0_iphoneos-arm.deb"
-  if command -v fakeroot >/dev/null 2>&1; then
+  if dpkg-deb --help 2>&1 | grep -q -- "--root-owner-group"; then
+    dpkg-deb --root-owner-group -Zgzip -b "$debroot" "$project/dist/$deb_name" >/dev/null
+  elif command -v fakeroot >/dev/null 2>&1; then
     fakeroot dpkg-deb -Zgzip -b "$debroot" "$project/dist/$deb_name" >/dev/null
   else
     dpkg-deb -Zgzip -b "$debroot" "$project/dist/$deb_name" >/dev/null

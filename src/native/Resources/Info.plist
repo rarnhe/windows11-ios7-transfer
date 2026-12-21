@@ -65,6 +65,8 @@
 		<integer>1</integer>
 		<integer>2</integer>
 	</array>
+	<key>UIApplicationExitsOnSuspend</key>
+	<true/>
 	<key>UIPrerenderedIcon</key>
 	<true/>
 </dict>

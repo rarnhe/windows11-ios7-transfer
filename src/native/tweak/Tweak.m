@@ -8,20 +8,32 @@
 #include <sys/socket.h>
 #include <sys/select.h>
 #include <sys/time.h>
+#include <sys/stat.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
+#include <spawn.h>
+#include <signal.h>
+#include <stdlib.h>
 #include <string.h>
+
+extern char **environ;
 
 static NSString *const kTransferBundleID = @"com.local.transfer";
 static const char *kNotifyToggle = "com.local.jsc.toggle";
+static const char *kNotifyStart = "com.local.jsc.start";
+static const char *kNotifyStop = "com.local.jsc.stop";
 static const char *kNotifyStateSync = "com.local.jsc.state";
 static const char *kNotifyTweakActive = "com.local.jsc.tweak";
 static NSString *const kLocalhostUrl = @"http://127.0.0.1:8787/";
 static NSString *const kAppBundlePath = @"/Applications/Transfer.app";
+static NSString *const kBaseDirPath = @"/var/mobile/JSCTools";
 static NSString *const kStateFilePath = @"/var/mobile/JSCTools/.state";
+static NSString *const kDaemonPidPath = @"/var/mobile/JSCTools/daemon.pid";
+static NSString *const kDaemonBinPath = @"/usr/local/bin/jsc_daemon";
+static NSString *const kFallbackDaemonBinPath = @"/Applications/Transfer.app/daemon/jsc_daemon";
 
 static int gToggleToken = NOTIFY_TOKEN_INVALID;
 static int gStateSyncToken = NOTIFY_TOKEN_INVALID;
@@ -30,30 +42,49 @@ static int gToggleWatchToken = NOTIFY_TOKEN_INVALID;
 static int gStateWatchToken = NOTIFY_TOKEN_INVALID;
 static BOOL gDidInitializeFromDisk = NO;
 static uint64_t gToggleGeneration = 0;
+static CFAbsoluteTime gLastToggleAt = 0;
 
 static UIImage *(*orig_SBApplicationIcon_generateIconImage)(id, SEL, int) = NULL;
 static void (*orig_SBApplicationIcon_launchFromLocation)(id, SEL, int) = NULL;
 static void (*orig_SBApplicationIcon_launchFromLocationContext)(id, SEL, int, id) = NULL;
 static id (*orig_SBApplicationIcon_badgeNumberOrString)(id, SEL) = NULL;
+static void (*orig_SBIconController_iconTapped)(id, SEL, id) = NULL;
+static void (*orig_SBIconController_launchIcon)(id, SEL, id) = NULL;
+static void (*orig_SBUIController_activateApplicationAnimated)(id, SEL, id) = NULL;
 
 @interface NSObject (TransferSpringBoardPrivate)
 + (instancetype)sharedInstance;
 - (id)model;
+- (BOOL)isEditing;
+- (id)icon;
+- (void)setHighlighted:(BOOL)highlighted;
 - (id)expectedIconForDisplayIdentifier:(NSString *)identifier;
 - (id)applicationIconForDisplayIdentifier:(NSString *)identifier;
 - (NSString *)applicationBundleID;
 - (NSString *)leafIdentifier;
+- (NSString *)bundleIdentifier;
+- (NSString *)displayIdentifier;
 - (void)reloadIconImage;
 - (void)reloadIconImagePurgingImageCache:(BOOL)purge;
 - (void)applicationOpenURL:(NSURL *)url publicURLsOnly:(BOOL)publicOnly;
+- (void)applicationOpenURL:(NSURL *)url;
 @end
 
-static BOOL ReadDiskStateOnce(void) {
+static BOOL ReadDiskState(void) {
     NSError *err = nil;
     NSString *raw = [NSString stringWithContentsOfFile:kStateFilePath encoding:NSUTF8StringEncoding error:&err];
     if (!raw || err) return NO;
     NSString *trimmed = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     return [trimmed isEqualToString:@"1"];
+}
+
+static void WriteDiskState(uint64_t state) {
+    [[NSFileManager defaultManager] createDirectoryAtPath:kBaseDirPath
+                              withIntermediateDirectories:YES
+                                               attributes:nil
+                                                    error:nil];
+    NSString *val = (state != 0) ? @"1" : @"0";
+    [val writeToFile:kStateFilePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
 static BOOL ReadToggleState(void) {
@@ -73,7 +104,7 @@ static BOOL ReadToggleState(void) {
 
     if (!gDidInitializeFromDisk) {
         gDidInitializeFromDisk = YES;
-        if (ReadDiskStateOnce()) {
+        if (ReadDiskState()) {
             if (gToggleToken != NOTIFY_TOKEN_INVALID) {
                 notify_set_state(gToggleToken, 1);
             }
@@ -82,7 +113,7 @@ static BOOL ReadToggleState(void) {
     }
 
     if (hasToggle || hasSync) return NO;
-    return NO;
+    return ReadDiskState();
 }
 
 static BOOL IsTransferIcon(id icon) {
@@ -94,6 +125,19 @@ static BOOL IsTransferIcon(id icon) {
     if ([icon respondsToSelector:@selector(leafIdentifier)]) {
         NSString *leaf = [icon leafIdentifier];
         if (leaf && [leaf isEqualToString:kTransferBundleID]) return YES;
+    }
+    return NO;
+}
+
+static BOOL IsTransferApplication(id app) {
+    if (!app) return NO;
+    if ([app respondsToSelector:@selector(bundleIdentifier)]) {
+        NSString *bid = [app bundleIdentifier];
+        if (bid && [bid isEqualToString:kTransferBundleID]) return YES;
+    }
+    if ([app respondsToSelector:@selector(displayIdentifier)]) {
+        NSString *did = [app displayIdentifier];
+        if (did && [did isEqualToString:kTransferBundleID]) return YES;
     }
     return NO;
 }
@@ -180,7 +224,7 @@ static BOOL ProbeLocalPort8787(void) {
         FD_SET(fd, &wfds);
         struct timeval tv;
         tv.tv_sec = 0;
-        tv.tv_usec = 150000;
+        tv.tv_usec = 120000;
         int sel = select(fd + 1, NULL, &wfds, NULL, &tv);
         if (sel > 0) {
             int soErr = 0;
@@ -195,19 +239,69 @@ static BOOL ProbeLocalPort8787(void) {
     return ok;
 }
 
+static BOOL IsDaemonProcessAlive(void) {
+    NSError *err = nil;
+    NSString *raw = [NSString stringWithContentsOfFile:kDaemonPidPath encoding:NSUTF8StringEncoding error:&err];
+    if (!raw || err) return NO;
+    int pid = [raw intValue];
+    if (pid <= 1) return NO;
+    return (kill((pid_t)pid, 0) == 0 || errno == EPERM);
+}
+
+static void EnsureDaemonRunning(void) {
+    if (ProbeLocalPort8787() || IsDaemonProcessAlive()) {
+        return;
+    }
+
+    const char *candidates[2] = {
+        [kDaemonBinPath UTF8String],
+        [kFallbackDaemonBinPath UTF8String]
+    };
+
+    for (int i = 0; i < 2; i++) {
+        const char *binPath = candidates[i];
+        if (!binPath || access(binPath, X_OK) != 0) continue;
+        pid_t pid = 0;
+        char *argv[] = { (char *)binPath, NULL };
+        if (posix_spawn(&pid, binPath, NULL, NULL, argv, environ) == 0) {
+            return;
+        }
+    }
+}
+
+static void OpenLocalhostInSafari(void) {
+    NSURL *url = [NSURL URLWithString:kLocalhostUrl];
+    UIApplication *app = [UIApplication sharedApplication];
+    if ([app respondsToSelector:@selector(applicationOpenURL:publicURLsOnly:)]) {
+        [app applicationOpenURL:url publicURLsOnly:NO];
+    } else if ([app respondsToSelector:@selector(applicationOpenURL:)]) {
+        [app applicationOpenURL:url];
+    } else {
+        [app openURL:url];
+    }
+}
+
 static void WaitForLocalPortAndOpenSafari(uint64_t expectedGeneration) {
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        for (int attempt = 0; attempt < 25; attempt++) {
+        EnsureDaemonRunning();
+
+        BOOL ready = NO;
+        for (int attempt = 0; attempt < 100; attempt++) {
             if (gToggleGeneration != expectedGeneration || !ReadToggleState()) {
                 return;
             }
             if (ProbeLocalPort8787()) {
+                ready = YES;
                 break;
             }
-            usleep(100000);
+            if (attempt == 10 || attempt == 30) {
+                notify_post(kNotifyStart);
+                EnsureDaemonRunning();
+            }
+            usleep(50000);
         }
 
-        if (gToggleGeneration != expectedGeneration || !ReadToggleState()) {
+        if (!ready || gToggleGeneration != expectedGeneration || !ReadToggleState()) {
             return;
         }
 
@@ -215,30 +309,36 @@ static void WaitForLocalPortAndOpenSafari(uint64_t expectedGeneration) {
             if (gToggleGeneration != expectedGeneration || !ReadToggleState()) {
                 return;
             }
-            NSURL *url = [NSURL URLWithString:kLocalhostUrl];
-            UIApplication *app = [UIApplication sharedApplication];
-            if ([app respondsToSelector:@selector(applicationOpenURL:publicURLsOnly:)]) {
-                [app applicationOpenURL:url publicURLsOnly:NO];
-            } else {
-                [app openURL:url];
-            }
+            OpenLocalhostInSafari();
         });
     });
 }
 
 static void HandleTransferToggle(id icon) {
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now - gLastToggleAt < 0.25) {
+        return;
+    }
+    gLastToggleAt = now;
+
     gDidInitializeFromDisk = YES;
     gToggleGeneration++;
     uint64_t currentState = ReadToggleState() ? 1 : 0;
     uint64_t nextState = (currentState == 0) ? 1 : 0;
 
+    WriteDiskState(nextState);
     if (gToggleToken != NOTIFY_TOKEN_INVALID) {
         notify_set_state(gToggleToken, nextState);
     }
+    notify_post(nextState != 0 ? kNotifyStart : kNotifyStop);
     notify_post(kNotifyToggle);
 
     AudioServicesPlaySystemSound(nextState != 0 ? 1104 : 1105);
-    ReloadIconObject(icon);
+    if (icon) {
+        ReloadIconObject(icon);
+    } else {
+        ReloadTransferIconFromModel();
+    }
 
     if (nextState == 1) {
         WaitForLocalPortAndOpenSafari(gToggleGeneration);
@@ -284,6 +384,43 @@ static id hook_SBApplicationIcon_badgeNumberOrString(id self, SEL _cmd) {
         : nil;
 }
 
+static void hook_SBIconController_iconTapped(id self, SEL _cmd, id iconView) {
+    BOOL editing = [self respondsToSelector:@selector(isEditing)] && [self isEditing];
+    if (!editing && iconView && [iconView respondsToSelector:@selector(icon)]) {
+        id icon = [iconView icon];
+        if (IsTransferIcon(icon)) {
+            if ([iconView respondsToSelector:@selector(setHighlighted:)]) {
+                [iconView setHighlighted:NO];
+            }
+            HandleTransferToggle(icon);
+            return;
+        }
+    }
+    if (orig_SBIconController_iconTapped) {
+        orig_SBIconController_iconTapped(self, _cmd, iconView);
+    }
+}
+
+static void hook_SBIconController_launchIcon(id self, SEL _cmd, id icon) {
+    if (IsTransferIcon(icon)) {
+        HandleTransferToggle(icon);
+        return;
+    }
+    if (orig_SBIconController_launchIcon) {
+        orig_SBIconController_launchIcon(self, _cmd, icon);
+    }
+}
+
+static void hook_SBUIController_activateApplicationAnimated(id self, SEL _cmd, id app) {
+    if (IsTransferApplication(app)) {
+        HandleTransferToggle(nil);
+        return;
+    }
+    if (orig_SBUIController_activateApplicationAnimated) {
+        orig_SBUIController_activateApplicationAnimated(self, _cmd, app);
+    }
+}
+
 __attribute__((constructor))
 static void TransferToggleInit(void) {
     NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
@@ -312,39 +449,70 @@ static void TransferToggleInit(void) {
     });
 
     Class iconClass = objc_getClass("SBApplicationIcon");
-    if (!iconClass) return;
-
-    MSHookMessageEx(
-        iconClass,
-        @selector(generateIconImage:),
-        (IMP)hook_SBApplicationIcon_generateIconImage,
-        (IMP *)&orig_SBApplicationIcon_generateIconImage
-    );
-
-    if (class_getInstanceMethod(iconClass, @selector(launchFromLocation:))) {
-        MSHookMessageEx(
-            iconClass,
-            @selector(launchFromLocation:),
-            (IMP)hook_SBApplicationIcon_launchFromLocation,
-            (IMP *)&orig_SBApplicationIcon_launchFromLocation
-        );
+    if (iconClass) {
+        if (class_getInstanceMethod(iconClass, @selector(generateIconImage:))) {
+            MSHookMessageEx(
+                iconClass,
+                @selector(generateIconImage:),
+                (IMP)hook_SBApplicationIcon_generateIconImage,
+                (IMP *)&orig_SBApplicationIcon_generateIconImage
+            );
+        }
+        if (class_getInstanceMethod(iconClass, @selector(launchFromLocation:))) {
+            MSHookMessageEx(
+                iconClass,
+                @selector(launchFromLocation:),
+                (IMP)hook_SBApplicationIcon_launchFromLocation,
+                (IMP *)&orig_SBApplicationIcon_launchFromLocation
+            );
+        }
+        if (class_getInstanceMethod(iconClass, @selector(launchFromLocation:context:))) {
+            MSHookMessageEx(
+                iconClass,
+                @selector(launchFromLocation:context:),
+                (IMP)hook_SBApplicationIcon_launchFromLocationContext,
+                (IMP *)&orig_SBApplicationIcon_launchFromLocationContext
+            );
+        }
+        if (class_getInstanceMethod(iconClass, @selector(badgeNumberOrString))) {
+            MSHookMessageEx(
+                iconClass,
+                @selector(badgeNumberOrString),
+                (IMP)hook_SBApplicationIcon_badgeNumberOrString,
+                (IMP *)&orig_SBApplicationIcon_badgeNumberOrString
+            );
+        }
     }
 
-    if (class_getInstanceMethod(iconClass, @selector(launchFromLocation:context:))) {
-        MSHookMessageEx(
-            iconClass,
-            @selector(launchFromLocation:context:),
-            (IMP)hook_SBApplicationIcon_launchFromLocationContext,
-            (IMP *)&orig_SBApplicationIcon_launchFromLocationContext
-        );
+    Class iconControllerClass = objc_getClass("SBIconController");
+    if (iconControllerClass) {
+        if (class_getInstanceMethod(iconControllerClass, @selector(iconTapped:))) {
+            MSHookMessageEx(
+                iconControllerClass,
+                @selector(iconTapped:),
+                (IMP)hook_SBIconController_iconTapped,
+                (IMP *)&orig_SBIconController_iconTapped
+            );
+        }
+        if (class_getInstanceMethod(iconControllerClass, @selector(_launchIcon:))) {
+            MSHookMessageEx(
+                iconControllerClass,
+                @selector(_launchIcon:),
+                (IMP)hook_SBIconController_launchIcon,
+                (IMP *)&orig_SBIconController_launchIcon
+            );
+        }
     }
 
-    if (class_getInstanceMethod(iconClass, @selector(badgeNumberOrString))) {
-        MSHookMessageEx(
-            iconClass,
-            @selector(badgeNumberOrString),
-            (IMP)hook_SBApplicationIcon_badgeNumberOrString,
-            (IMP *)&orig_SBApplicationIcon_badgeNumberOrString
-        );
+    Class uiControllerClass = objc_getClass("SBUIController");
+    if (uiControllerClass) {
+        if (class_getInstanceMethod(uiControllerClass, @selector(activateApplicationAnimated:))) {
+            MSHookMessageEx(
+                uiControllerClass,
+                @selector(activateApplicationAnimated:),
+                (IMP)hook_SBUIController_activateApplicationAnimated,
+                (IMP *)&orig_SBUIController_activateApplicationAnimated
+            );
+        }
     }
 }
