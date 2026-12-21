@@ -137,6 +137,11 @@ if [ ! -f "$daemon_bin" ]; then
   daemon_bin=$(find .theos/obj -maxdepth 3 -type f -name "jsc_daemon" ! -path "*.dSYM*" | sort | sed -n '1p')
 fi
 
+tweak_bin=".theos/obj/TransferToggle.dylib"
+if [ ! -f "$tweak_bin" ]; then
+  tweak_bin=$(find .theos/obj -maxdepth 3 -type f -name "TransferToggle.dylib" ! -path "*.dSYM*" | sort | sed -n '1p')
+fi
+
 if [ -z "$app" ] || [ ! -f "$app/Transfer" ]; then
   echo "Error: compiled Transfer.app/Transfer binary not found" >&2
   exit 1
@@ -147,13 +152,25 @@ if [ -z "$daemon_bin" ] || [ ! -f "$daemon_bin" ]; then
   exit 1
 fi
 
-# Stage daemon deployment bundle inside $work (never create subdirectories inside $project/dist!)
+if [ -z "$tweak_bin" ] || [ ! -f "$tweak_bin" ]; then
+  echo "Error: compiled TransferToggle.dylib binary not found" >&2
+  exit 1
+fi
+
+# Stage daemon + tweak deployment bundle inside $work (never create subdirectories inside $project/dist!)
 daemon_stage="$work/daemon-stage"
 mkdir -p "$daemon_stage"
 
 cp "$daemon_bin" "$daemon_stage/jsc_daemon"
 chmod 0755 "$daemon_stage/jsc_daemon"
 ldid -S "$daemon_stage/jsc_daemon"
+
+cp "$tweak_bin" "$daemon_stage/TransferToggle.dylib"
+chmod 0755 "$daemon_stage/TransferToggle.dylib"
+ldid -S "$daemon_stage/TransferToggle.dylib"
+
+cp "$work/tweak/TransferToggle.plist" "$daemon_stage/TransferToggle.plist"
+chmod 0644 "$daemon_stage/TransferToggle.plist"
 
 cp "$work/com.local.jscdaemon.plist" "$daemon_stage/com.local.jscdaemon.plist"
 chmod 0644 "$daemon_stage/com.local.jscdaemon.plist"
@@ -173,13 +190,13 @@ elif [ -f "$DIR/../Transfer" ]; then
   APP_SRC=$(CDPATH= cd -- "$DIR/.." && pwd)
 fi
 
-echo "[1/5] Installing /usr/local/bin/jsc_daemon..."
+echo "[1/6] Installing /usr/local/bin/jsc_daemon..."
 mkdir -p /usr/local/bin
 cp "$DIR/jsc_daemon" /usr/local/bin/jsc_daemon
 chown root:wheel /usr/local/bin/jsc_daemon 2>/dev/null || true
 chmod 0755 /usr/local/bin/jsc_daemon
 
-echo "[2/5] Installing /var/mobile/JSCTools/main.js..."
+echo "[2/6] Installing /var/mobile/JSCTools/main.js..."
 mkdir -p /var/mobile/JSCTools
 cp "$DIR/main.js" /var/mobile/JSCTools/main.js
 if [ ! -f /var/mobile/JSCTools/.state ]; then
@@ -190,14 +207,22 @@ chmod 0755 /var/mobile/JSCTools
 chmod 0644 /var/mobile/JSCTools/main.js /var/mobile/JSCTools/.state
 
 if [ -d "$APP_SRC" ] && [ "$APP_SRC" != "/Applications/Transfer.app" ]; then
-  echo "[3/5] Installing /Applications/Transfer.app..."
+  echo "[3/6] Installing /Applications/Transfer.app..."
   rm -rf /Applications/Transfer.app
   cp -R "$APP_SRC" /Applications/Transfer.app
   chown -R root:wheel /Applications/Transfer.app 2>/dev/null || true
   chmod 0755 /Applications/Transfer.app /Applications/Transfer.app/Transfer
 fi
 
-echo "[4/5] Installing LaunchDaemon /Library/LaunchDaemons/com.local.jscdaemon.plist..."
+echo "[4/6] Installing SpringBoard tweak into /Library/MobileSubstrate/DynamicLibraries..."
+mkdir -p /Library/MobileSubstrate/DynamicLibraries
+cp "$DIR/TransferToggle.dylib" /Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib
+cp "$DIR/TransferToggle.plist" /Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist
+chown root:wheel /Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib /Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist 2>/dev/null || true
+chmod 0755 /Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib
+chmod 0644 /Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist
+
+echo "[5/6] Installing LaunchDaemon /Library/LaunchDaemons/com.local.jscdaemon.plist..."
 mkdir -p /Library/LaunchDaemons
 cp "$DIR/com.local.jscdaemon.plist" /Library/LaunchDaemons/com.local.jscdaemon.plist
 chown root:wheel /Library/LaunchDaemons/com.local.jscdaemon.plist 2>/dev/null || true
@@ -206,25 +231,38 @@ chmod 0644 /Library/LaunchDaemons/com.local.jscdaemon.plist
 launchctl unload /Library/LaunchDaemons/com.local.jscdaemon.plist 2>/dev/null || true
 launchctl load -w /Library/LaunchDaemons/com.local.jscdaemon.plist
 
-echo "[5/5] Refreshing SpringBoard icon cache..."
+echo "[6/6] Refreshing SpringBoard icon cache and restarting SpringBoard..."
 if command -v su >/dev/null 2>&1; then
   su mobile -c uicache 2>/dev/null || uicache 2>/dev/null || true
 else
   uicache 2>/dev/null || true
 fi
+killall -9 SpringBoard 2>/dev/null || true
 
-echo "Transfer.app + jsc_daemon installed successfully."
+echo "Transfer.app + jsc_daemon + TransferToggle tweak installed successfully."
 EOF
 chmod 0755 "$daemon_stage/install.sh"
 
-# Assemble Payload/Transfer.app (also embedding daemon/ inside Transfer.app so Transfer.ipa is 100% self-contained)
+# Assemble Payload/Transfer.app (also embedding daemon/ + tweak/ inside Transfer.app so Transfer.ipa is 100% self-contained)
 mkdir -p Payload
 cp -R "$app" Payload/
 rm -rf Payload/Transfer.app/*.dSYM
 cp -R Resources/. Payload/Transfer.app/
 mkdir -p Payload/Transfer.app/daemon
-cp "$daemon_stage/jsc_daemon" "$daemon_stage/com.local.jscdaemon.plist" "$daemon_stage/main.js" "$daemon_stage/install.sh" Payload/Transfer.app/daemon/
-chmod 0755 Payload/Transfer.app/Transfer Payload/Transfer.app/daemon/jsc_daemon Payload/Transfer.app/daemon/install.sh
+cp \
+  "$daemon_stage/jsc_daemon" \
+  "$daemon_stage/TransferToggle.dylib" \
+  "$daemon_stage/TransferToggle.plist" \
+  "$daemon_stage/com.local.jscdaemon.plist" \
+  "$daemon_stage/main.js" \
+  "$daemon_stage/install.sh" \
+  Payload/Transfer.app/daemon/
+chmod 0755 \
+  Payload/Transfer.app/Transfer \
+  Payload/Transfer.app/daemon/jsc_daemon \
+  Payload/Transfer.app/daemon/TransferToggle.dylib \
+  Payload/Transfer.app/daemon/install.sh
+chmod 0644 Payload/Transfer.app/daemon/TransferToggle.plist
 ldid -S Payload/Transfer.app/Transfer
 
 mkdir -p "$project/dist"
@@ -245,6 +283,7 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     "$debroot/Applications" \
     "$debroot/usr/local/bin" \
     "$debroot/Library/LaunchDaemons" \
+    "$debroot/Library/MobileSubstrate/DynamicLibraries" \
     "$debroot/var/mobile/JSCTools"
 
   cp -R "$app" "$debroot/Applications/Transfer.app"
@@ -252,22 +291,31 @@ if command -v dpkg-deb >/dev/null 2>&1; then
   cp -R Resources/. "$debroot/Applications/Transfer.app/"
   ldid -S "$debroot/Applications/Transfer.app/Transfer"
   cp "$daemon_stage/jsc_daemon" "$debroot/usr/local/bin/jsc_daemon"
+  cp "$daemon_stage/TransferToggle.dylib" "$debroot/Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib"
+  cp "$daemon_stage/TransferToggle.plist" "$debroot/Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist"
   cp "$daemon_stage/com.local.jscdaemon.plist" "$debroot/Library/LaunchDaemons/com.local.jscdaemon.plist"
   cp "$daemon_stage/main.js" "$debroot/var/mobile/JSCTools/main.js"
 
-  chmod 0755 "$debroot/DEBIAN" "$debroot/usr/local/bin/jsc_daemon" "$debroot/Applications/Transfer.app/Transfer"
-  chmod 0644 "$debroot/Library/LaunchDaemons/com.local.jscdaemon.plist" "$debroot/var/mobile/JSCTools/main.js"
+  chmod 0755 \
+    "$debroot/DEBIAN" \
+    "$debroot/usr/local/bin/jsc_daemon" \
+    "$debroot/Applications/Transfer.app/Transfer" \
+    "$debroot/Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib"
+  chmod 0644 \
+    "$debroot/Library/LaunchDaemons/com.local.jscdaemon.plist" \
+    "$debroot/Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist" \
+    "$debroot/var/mobile/JSCTools/main.js"
 
   cat > "$debroot/DEBIAN/control" << 'EOF'
 Package: com.local.transfer
 Name: Transfer (iOS 7 LAN Read/Write Share)
 Version: 1.0.0
 Architecture: iphoneos-arm
-Description: Decoupled iOS 7 SpringBoard toggle and JavaScriptCore LAN photo/file read-write daemon
+Description: Decoupled iOS 7 SpringBoard toggle tweak and JavaScriptCore LAN photo/file read-write daemon
 Maintainer: windows11-ios7-transfer
 Author: windows11-ios7-transfer
 Section: Utilities
-Depends: firmware (>= 7.0)
+Depends: firmware (>= 7.0), mobilesubstrate
 EOF
 
   cat > "$debroot/DEBIAN/postinst" << 'EOF'
@@ -278,12 +326,24 @@ if [ ! -f /var/mobile/JSCTools/.state ]; then
   printf "0" > /var/mobile/JSCTools/.state
 fi
 chown -R mobile:mobile /var/mobile/JSCTools 2>/dev/null || true
-chown root:wheel /Library/LaunchDaemons/com.local.jscdaemon.plist /usr/local/bin/jsc_daemon 2>/dev/null || true
-chmod 0644 /Library/LaunchDaemons/com.local.jscdaemon.plist
-chmod 0755 /usr/local/bin/jsc_daemon /Applications/Transfer.app/Transfer
+chown root:wheel \
+  /Library/LaunchDaemons/com.local.jscdaemon.plist \
+  /usr/local/bin/jsc_daemon \
+  /Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib \
+  /Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist 2>/dev/null || true
+chmod 0644 \
+  /Library/LaunchDaemons/com.local.jscdaemon.plist \
+  /Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist
+chmod 0755 \
+  /usr/local/bin/jsc_daemon \
+  /Applications/Transfer.app/Transfer \
+  /Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib
 launchctl unload /Library/LaunchDaemons/com.local.jscdaemon.plist 2>/dev/null || true
 launchctl load -w /Library/LaunchDaemons/com.local.jscdaemon.plist 2>/dev/null || true
 su mobile -c uicache 2>/dev/null || uicache 2>/dev/null || true
+if [ -z "${CYDIA:-}" ]; then
+  killall -9 SpringBoard 2>/dev/null || true
+fi
 exit 0
 EOF
 

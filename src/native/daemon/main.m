@@ -243,6 +243,40 @@ static BOOL OpenURLInSafari(NSString *urlString) {
     return NO;
 }
 
+static int gStateSyncToken = NOTIFY_TOKEN_INVALID;
+
+static void PostStateSync(uint64_t state) {
+    if (gStateSyncToken == NOTIFY_TOKEN_INVALID) {
+        notify_register_check("com.local.jsc.state", &gStateSyncToken);
+    }
+    if (gStateSyncToken != NOTIFY_TOKEN_INVALID) {
+        notify_set_state(gStateSyncToken, state != 0 ? 1 : 0);
+    }
+    notify_post("com.local.jsc.state");
+}
+
+static BOOL IsSpringBoardTweakActive(void) {
+    int tok = NOTIFY_TOKEN_INVALID;
+    if (notify_register_check("com.local.jsc.tweak", &tok) != NOTIFY_STATUS_OK) {
+        return NO;
+    }
+    uint64_t active = 0;
+    uint32_t st = notify_get_state(tok, &active);
+    notify_cancel(tok);
+    return (st == NOTIFY_STATUS_OK && active != 0);
+}
+
+static NSString *NormalizeLocalhostUrl(NSString *rawUrl) {
+    int port = 8787;
+    if (rawUrl && rawUrl.length > 0) {
+        NSURL *parsed = [NSURL URLWithString:rawUrl];
+        if (parsed && parsed.port && [parsed.port intValue] > 0) {
+            port = [parsed.port intValue];
+        }
+    }
+    return [NSString stringWithFormat:@"http://127.0.0.1:%d/", port];
+}
+
 #pragma mark - HTTP Connection & Server
 
 @class TransferDaemon;
@@ -593,6 +627,11 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
     if (conn.closed) return;
     if (!self.running || !self.httpHandler || self.httpHandler.isUndefined || self.httpHandler.isNull) {
         [self sendSimpleResponse:conn status:503 body:@"Service Unavailable" extraHeaders:nil];
+        return;
+    }
+
+    if ([conn.path isEqualToString:@"/api/owner"]) {
+        [self sendSimpleResponse:conn status:204 body:@"" extraHeaders:nil];
         return;
     }
 
@@ -1023,8 +1062,13 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
     };
 
     ctx[@"__ios7OpenUrl"] = ^BOOL(JSValue *urlVal) {
-        if (!urlVal || urlVal.isUndefined || urlVal.isNull) return NO;
-        return OpenURLInSafari([urlVal toString]);
+        NSString *rawUrl = (urlVal && !urlVal.isUndefined && !urlVal.isNull) ? [urlVal toString] : nil;
+        NSString *localUrl = NormalizeLocalhostUrl(rawUrl);
+        if (IsSpringBoardTweakActive()) {
+            AppendLog([NSString stringWithFormat:@"Deferring Safari open of %@ to SpringBoard tweak", localUrl]);
+            return YES;
+        }
+        return OpenURLInSafari(localUrl);
     };
 
     ctx[@"__ios7SetTimeout"] = ^double(JSValue *fnVal, JSValue *msVal) {
@@ -1268,6 +1312,7 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
             [startFn callWithArguments:@[opts]];
         }
     }
+    PostStateSync(1);
 }
 
 - (void)stop {
@@ -1288,6 +1333,7 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
     [self cancelAllTimers];
     self.context = nil;
     ReleasePowerAssertion();
+    PostStateSync(0);
 }
 
 @end
@@ -1328,6 +1374,7 @@ int main(int argc, char *argv[]) {
         } else {
             AppendLog([NSString stringWithFormat:@"notify_register_dispatch failed: %u", (unsigned)status]);
         }
+        PostStateSync(initialState);
 
         AppendLog([NSString stringWithFormat:@"jsc_daemon initialized (uid=%d, bootState=%llu)",
                    (int)getuid(), (unsigned long long)initialState]);
