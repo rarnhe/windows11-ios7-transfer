@@ -256,6 +256,12 @@ function testClassicJScriptCompilerAndSharedCodecs(): void {
       indexHtml.includes('/api/push-cancel'),
     'assets/index.html must support iPad local album picker calling loopback daemon APIs'
   );
+  assert(
+    indexHtml.includes('function isLoopbackPage()') &&
+      indexHtml.includes('isLocalControlPage') &&
+      indexHtml.includes("el('btn-download-all').className = isLocalControlPage ? 'btn btn-primary btn-hidden' : 'btn btn-primary'"),
+    'assets/index.html must hide download-all and upload buttons on loopback control page'
+  );
   const routerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/core/router.ts'), 'utf8');
   const nodeHttpSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/adapter/node-http.ts'), 'utf8');
   assert(

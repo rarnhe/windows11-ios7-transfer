@@ -615,6 +615,11 @@ h1{
   var UPLOAD_MAX_RETRIES = 2;
   var LOCAL_IOS7_DAEMON = 'http://127.0.0.1:8787';
   var isIosDevice = /iPad|iPhone|iPod/i.test(navigator.userAgent || '');
+  function isLoopbackPage() {
+    var h = String((window.location && window.location.hostname) || '').toLowerCase();
+    return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]';
+  }
+  var isLocalControlPage = isLoopbackPage();
   var allFiles = [];
   var extraFolders = [];
   var shownFiles = [];
@@ -934,10 +939,12 @@ h1{
     }
 
     var canWrite = meta.canWrite !== false;
+    var allowTransferWrite = canWrite && !isLocalControlPage;
     var folderBtn = el('btn-upload-folder');
     var dropEl = el('drop-zone');
-    el('btn-upload').className = canWrite ? 'btn btn-upload' : 'btn btn-upload btn-hidden';
-    if (!canWrite) {
+    el('btn-download-all').className = isLocalControlPage ? 'btn btn-primary btn-hidden' : 'btn btn-primary';
+    el('btn-upload').className = allowTransferWrite ? 'btn btn-upload' : 'btn btn-upload btn-hidden';
+    if (!allowTransferWrite) {
       folderBtn.className = 'btn btn-upload btn-hidden';
     } else if (isIosDevice && meta.host === 'ios7') {
       folderBtn.className = 'btn btn-upload btn-hidden';
@@ -948,8 +955,8 @@ h1{
       folderBtn.className = 'btn btn-upload';
       folderBtn.textContent = '上传文件夹';
     }
-    dropEl.style.display = canWrite ? 'block' : 'none';
-    if (canWrite) {
+    dropEl.style.display = allowTransferWrite ? 'block' : 'none';
+    if (allowTransferWrite) {
       dropEl.innerHTML = '';
       dropEl.appendChild(document.createTextNode('当前上传目标目录：'));
       var strongLbl = document.createElement('strong');
@@ -1277,9 +1284,17 @@ h1{
     if (!shownFiles.length) {
       var empty = document.createElement('div');
       empty.className = 'empty';
-      empty.textContent = allFiles.length === 0
-        ? '共享目录暂为空，可点击上方「上传照片 / 视频」或「上传文件夹」直接写入文件。'
-        : '当前筛选条件下没有可显示的文件。';
+      if (allFiles.length === 0) {
+        if (isLocalControlPage) {
+          empty.textContent = '共享目录暂为空，请使用局域网其他设备访问上方局域网地址进行上传或下载。';
+        } else if (isIosDevice && meta.host !== 'ios7') {
+          empty.textContent = '共享目录暂为空，可点击上方「上传照片 / 视频」或「上传相簿」直接写入文件。';
+        } else {
+          empty.textContent = '共享目录暂为空，可点击上方「上传照片 / 视频」或「上传文件夹」直接写入文件。';
+        }
+      } else {
+        empty.textContent = '当前筛选条件下没有可显示的文件。';
+      }
       content.appendChild(empty);
       moreBtn.className = 'btn btn-subtle btn-hidden';
       return;
@@ -2670,6 +2685,7 @@ h1{
   }
   document.ondragover = function (e) {
     stopDragEvent(e);
+    if (isLocalControlPage || meta.canWrite === false) { return false; }
     heroCard.className = 'hero is-dragover';
     dropZone.className = 'drop-zone is-active';
   };
@@ -2685,7 +2701,7 @@ h1{
     stopDragEvent(ev);
     heroCard.className = 'hero';
     dropZone.className = 'drop-zone';
-    if (meta.canWrite === false) { return false; }
+    if (isLocalControlPage || meta.canWrite === false) { return false; }
     var dt = ev.dataTransfer;
     if (dt && dt.items && dt.items.length && typeof dt.items[0].webkitGetAsEntry === 'function') {
       collectDroppedEntries(dt.items, function (entries) {
