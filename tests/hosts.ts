@@ -188,6 +188,231 @@ function testIos7VmSandbox(sampleDir: string): void {
   console.log('iOS 7 JSC ES5 single-file bundle OK: embedded index.html + lifecycle + Read/Write');
 }
 
+function testIos7MediaLibraryRouting(sampleDir: string): void {
+  const bundlePath = path.resolve(process.cwd(), 'dist/transfer_ios7.js');
+  const code = fs.readFileSync(bundlePath, 'utf8');
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ios7-media-base-'));
+  try {
+    let httpHandler: ((req: any) => any) | null = null;
+    let timerSeq = 0;
+    const photosCalls: Array<{ path: string; album: string; isVideo: boolean; bytes: Buffer }> = [];
+    const videosCalls: Array<{ path: string; fileName: string; album: string; bytes: Buffer }> = [];
+    const albumCalls: string[] = [];
+    let rejectPhotosVideo = false;
+
+    const ctx = vm.createContext({
+      __ios7Log: () => {},
+      __ios7GetLanIp: () => '192.168.1.42',
+      __ios7IsUserToggle: () => false,
+      __ios7OpenUrl: () => true,
+      __ios7SetTimeout: () => ++timerSeq,
+      __ios7ClearTimeout: () => {},
+      __ios7GetBaseDir: () => baseDir.split(path.sep).join('/'),
+      __ios7StatFile: (p: string) => {
+        if (!fs.existsSync(p)) {
+          return { exists: false, isDirectory: false, isFile: false, size: 0, mtimeMs: 0 };
+        }
+        const st = fs.statSync(p);
+        return { exists: true, isDirectory: st.isDirectory(), isFile: st.isFile(), size: st.size, mtimeMs: st.mtimeMs };
+      },
+      __ios7ListFiles: (dirPath: string) => {
+        if (!fs.existsSync(dirPath)) return [];
+        return fs.readdirSync(dirPath, { withFileTypes: true }).map(ent => {
+          const full = path.posix.join(dirPath, ent.name);
+          const st = fs.statSync(full);
+          return { name: ent.name, path: full, isDirectory: ent.isDirectory(), size: st.size, mtimeMs: st.mtimeMs };
+        });
+      },
+      __ios7Mkdirp: (dirPath: string) => {
+        fs.mkdirSync(dirPath, { recursive: true });
+        return true;
+      },
+      __ios7WriteFileBase64: (filePath: string, b64: string, append: boolean) => {
+        fs.writeFileSync(filePath, Buffer.from(b64, 'base64'), { flag: append ? 'a' : 'w' });
+        return true;
+      },
+      __ios7DeleteFile: (filePath: string) => {
+        if (!fs.existsSync(filePath)) return false;
+        fs.unlinkSync(filePath);
+        return true;
+      },
+      __ios7SaveToPhotos: (filePath: string, album: string, isVideo: boolean) => {
+        const bytes = fs.existsSync(filePath) ? fs.readFileSync(filePath) : Buffer.alloc(0);
+        photosCalls.push({ path: filePath, album, isVideo, bytes });
+        if (isVideo && rejectPhotosVideo) {
+          return { ok: false, error: 'Video not compatible with Photos' };
+        }
+        return { ok: true, target: 'photos', album, assetUrl: 'assets-library://asset/asset.JPG?id=1&ext=JPG' };
+      },
+      __ios7SaveToVideos: (filePath: string, fileName: string, album: string) => {
+        const bytes = fs.existsSync(filePath) ? fs.readFileSync(filePath) : Buffer.alloc(0);
+        videosCalls.push({ path: filePath, fileName, album, bytes });
+        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+        return { ok: true, target: 'videos' };
+      },
+      __ios7CreatePhotoAlbum: (album: string) => {
+        albumCalls.push(album);
+        return { ok: true, album };
+      },
+      __ios7HttpStart: (port: number, handler: (req: any) => any) => {
+        httpHandler = handler;
+        return port || 8787;
+      },
+      __ios7HttpStop: () => {
+        httpHandler = null;
+      }
+    });
+
+    vm.runInContext(code, ctx);
+    ctx.TransferHost.start({ isUserToggle: false, rootDir: sampleDir, port: 8787 });
+    assert(httpHandler !== null);
+
+    // 1. Standalone image uploaded in 2 chunks -> staged in inbox, imported ONCE on final=1, cleaned up
+    const part1 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x11, 0x22]);
+    const part2 = Buffer.from([0x33, 0x44, 0xff, 0xd9]);
+    const rImg0 = httpHandler!({
+      method: 'POST',
+      url: '/api/upload?name=single.jpg&folder=&append=0&final=0',
+      path: '/api/upload',
+      query: 'name=single.jpg&folder=&append=0&final=0',
+      headers: {},
+      bodyText: '',
+      bodyBase64: part1.toString('base64'),
+      remoteAddress: '192.168.1.10'
+    });
+    assert.equal(rImg0.status, 200);
+    assert.equal(photosCalls.length, 0, 'Must NOT import to Photos before final=1');
+    const rImg1 = httpHandler!({
+      method: 'POST',
+      url: '/api/upload?name=single.jpg&folder=&append=1&final=1',
+      path: '/api/upload',
+      query: 'name=single.jpg&folder=&append=1&final=1',
+      headers: {},
+      bodyText: '',
+      bodyBase64: part2.toString('base64'),
+      remoteAddress: '192.168.1.10'
+    });
+    assert.equal(rImg1.status, 200);
+    const rImg1Json = JSON.parse(rImg1.bodyText);
+    assert.equal(rImg1Json.target, 'photos');
+    assert.equal(photosCalls.length, 1);
+    assert.equal(photosCalls[0].album, '');
+    assert.equal(photosCalls[0].isVideo, false);
+    assert.deepEqual(photosCalls[0].bytes, Buffer.concat([part1, part2]));
+    assert(!fs.existsSync(photosCalls[0].path), 'Staged inbox file must be cleaned up after import');
+    assert(!fs.existsSync(path.join(sampleDir, 'single.jpg')), 'Must not leave duplicate copy in DCIM');
+
+    // 2. Folder image -> Photos App custom album named after folder
+    const folderImgRes = httpHandler!({
+      method: 'POST',
+      url: `/api/upload?name=01.png&folder=${encodeURIComponent('京都旅行')}&append=0&final=1`,
+      path: '/api/upload',
+      query: `name=01.png&folder=${encodeURIComponent('京都旅行')}&append=0&final=1`,
+      headers: {},
+      bodyText: '',
+      bodyBase64: Buffer.from('png-data').toString('base64'),
+      remoteAddress: '192.168.1.10'
+    });
+    assert.equal(folderImgRes.status, 200);
+    assert.equal(JSON.parse(folderImgRes.bodyText).target, 'photos');
+    assert.equal(JSON.parse(folderImgRes.bodyText).album, '京都旅行');
+    assert.equal(photosCalls.length, 2);
+    assert.equal(photosCalls[1].album, '京都旅行');
+    assert.equal(photosCalls[1].isVideo, false);
+
+    // 3. Standalone videos (.mp4 and .mov) -> Videos.app (NOT Photos)
+    for (const vName of ['demo.mp4', 'clip.mov']) {
+      const vRes = httpHandler!({
+        method: 'POST',
+        url: `/api/upload?name=${vName}&folder=&append=0&final=1`,
+        path: '/api/upload',
+        query: `name=${vName}&folder=&append=0&final=1`,
+        headers: {},
+        bodyText: '',
+        bodyBase64: Buffer.from('video-' + vName).toString('base64'),
+        remoteAddress: '192.168.1.10'
+      });
+      assert.equal(vRes.status, 200);
+      assert.equal(JSON.parse(vRes.bodyText).target, 'videos');
+    }
+    assert.equal(videosCalls.length, 2);
+    assert.equal(videosCalls[0].fileName, 'demo.mp4');
+    assert.equal(videosCalls[0].album, '');
+    assert.equal(videosCalls[1].fileName, 'clip.mov');
+    assert.equal(photosCalls.length, 2, 'Standalone videos must not go to Photos.app');
+
+    // 4. Folder video -> Photos custom album first; if Photos rejects, falls back to Videos.app
+    const fvRes = httpHandler!({
+      method: 'POST',
+      url: `/api/upload?name=v1.mp4&folder=${encodeURIComponent('京都旅行')}&append=0&final=1`,
+      path: '/api/upload',
+      query: `name=v1.mp4&folder=${encodeURIComponent('京都旅行')}&append=0&final=1`,
+      headers: {},
+      bodyText: '',
+      bodyBase64: Buffer.from('folder-vid-1').toString('base64'),
+      remoteAddress: '192.168.1.10'
+    });
+    assert.equal(fvRes.status, 200);
+    assert.equal(JSON.parse(fvRes.bodyText).target, 'photos');
+    assert.equal(photosCalls.length, 3);
+    assert.equal(photosCalls[2].album, '京都旅行');
+    assert.equal(photosCalls[2].isVideo, true);
+
+    rejectPhotosVideo = true;
+    const fvFallbackRes = httpHandler!({
+      method: 'POST',
+      url: `/api/upload?name=v2.mov&folder=${encodeURIComponent('京都旅行')}&append=0&final=1`,
+      path: '/api/upload',
+      query: `name=v2.mov&folder=${encodeURIComponent('京都旅行')}&append=0&final=1`,
+      headers: {},
+      bodyText: '',
+      bodyBase64: Buffer.from('folder-vid-2').toString('base64'),
+      remoteAddress: '192.168.1.10'
+    });
+    assert.equal(fvFallbackRes.status, 200);
+    assert.equal(JSON.parse(fvFallbackRes.bodyText).target, 'videos');
+    assert.equal(videosCalls.length, 3);
+    assert.equal(videosCalls[2].album, '京都旅行');
+
+    // 5. Plain file -> direct write to DCIM, no Photos/Videos bridge calls
+    const plainRes = httpHandler!({
+      method: 'POST',
+      url: '/api/upload?name=readme_upload.txt&folder=&append=0&final=1',
+      path: '/api/upload',
+      query: 'name=readme_upload.txt&folder=&append=0&final=1',
+      headers: {},
+      bodyText: '',
+      bodyBase64: Buffer.from('plain-content').toString('base64'),
+      remoteAddress: '192.168.1.10'
+    });
+    assert.equal(plainRes.status, 200);
+    assert.equal(JSON.parse(plainRes.bodyText).target, 'file');
+    assert.equal(fs.readFileSync(path.join(sampleDir, 'readme_upload.txt'), 'utf8'), 'plain-content');
+    assert.equal(photosCalls.length, 4);
+    assert.equal(videosCalls.length, 3);
+    fs.unlinkSync(path.join(sampleDir, 'readme_upload.txt'));
+
+    // 6. POST /api/mkdir creates directory AND triggers Photos album creation
+    const mkRes = httpHandler!({
+      method: 'POST',
+      url: `/api/mkdir?folder=${encodeURIComponent('旅行2026')}`,
+      path: '/api/mkdir',
+      query: `folder=${encodeURIComponent('旅行2026')}`,
+      headers: {},
+      bodyText: '',
+      remoteAddress: '192.168.1.10'
+    });
+    assert.equal(mkRes.status, 200);
+    assert(fs.existsSync(path.join(sampleDir, '旅行2026')));
+    assert.deepEqual(albumCalls, ['旅行2026']);
+
+    ctx.TransferHost.stop();
+    console.log('iOS 7 media routing OK: inbox staging, Photos+albums, Videos.app, fallback, plain file, mkdir->album');
+  } finally {
+    fs.rmSync(baseDir, { recursive: true, force: true });
+  }
+}
+
 function makeEs3VmBase(extra: Record<string, unknown>): vm.Context {
   const ctx = vm.createContext({ ...extra });
   vm.runInContext(
@@ -591,6 +816,7 @@ function main(): void {
     fs.writeFileSync(path.join(tmp, 'notes.txt'), 'hello');
 
     testIos7VmSandbox(tmp.split(path.sep).join('/'));
+    testIos7MediaLibraryRouting(tmp.split(path.sep).join('/'));
     testWshEs3Sandbox(tmp);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

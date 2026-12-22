@@ -21,7 +21,7 @@ export interface SimpleRouterOptions {
   getShareUrl: () => string;
   listItems: () => SharedItem[];
   listFolders?: () => string[];
-  writeFileChunk?: (relFolder: string, fileName: string, bodyBase64: string, append: boolean) => WriteChunkResult;
+  writeFileChunk?: (relFolder: string, fileName: string, bodyBase64: string, append: boolean, isFinal?: boolean) => WriteChunkResult;
   commitUploadFile?: (
     relFolder: string,
     fileName: string,
@@ -112,18 +112,27 @@ export function createSimpleShareRouter(opts: SimpleRouterOptions): (req: ShareR
           ? encodeUtf8Base64(req.bodyText)
           : '';
         try {
-          var saved = opts.writeFileChunk(cleanFolder, cleanName, b64, isAppend);
+          var saved = opts.writeFileChunk(cleanFolder, cleanName, b64, isAppend, isFinal);
           if (isFinal) {
             refresh();
           }
+          var respPayload: {
+            ok: boolean;
+            fileName: string;
+            relPath: string;
+            target?: string;
+            album?: string;
+          } = {
+            ok: true,
+            fileName: saved.fileName,
+            relPath: saved.relPath
+          };
+          if (saved.target) respPayload.target = saved.target;
+          if (saved.album) respPayload.album = saved.album;
           return {
             status: 200,
             headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
-            bodyText: toJsonEs3({
-              ok: true,
-              fileName: saved.fileName,
-              relPath: saved.relPath
-            })
+            bodyText: toJsonEs3(respPayload)
           };
         } catch (err) {
           return {

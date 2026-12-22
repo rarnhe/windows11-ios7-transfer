@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import <JavaScriptCore/JavaScriptCore.h>
+#import <AssetsLibrary/AssetsLibrary.h>
 #include <notify.h>
 #include <dlfcn.h>
 #include <dirent.h>
@@ -16,8 +17,24 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 extern char **environ;
+
+__attribute__((used, section("__TEXT,__info_plist")))
+static const char kEmbeddedInfoPlist[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+    "<plist version=\"1.0\">\n"
+    "<dict>\n"
+    "  <key>CFBundleIdentifier</key>\n"
+    "  <string>com.local.jscdaemon</string>\n"
+    "  <key>CFBundleName</key>\n"
+    "  <string>jsc_daemon</string>\n"
+    "  <key>CFBundleVersion</key>\n"
+    "  <string>1.0.0</string>\n"
+    "</dict>\n"
+    "</plist>\n";
 
 #pragma mark - Paths & Logging
 
@@ -27,6 +44,14 @@ static NSString *BaseDir(void) {
         return [NSString stringWithUTF8String:env];
     }
     return @"/var/mobile/JSCTools";
+}
+
+static NSString *InboxDir(void) {
+    return [BaseDir() stringByAppendingPathComponent:@"inbox"];
+}
+
+static NSString *VideoQueueDir(void) {
+    return [BaseDir() stringByAppendingPathComponent:@"video_queue"];
 }
 
 static NSString *StatePath(void) {
@@ -63,6 +88,35 @@ static void EnsureBaseDir(void) {
                               withIntermediateDirectories:YES
                                                attributes:nil
                                                     error:nil];
+}
+
+static void CleanupOldFilesInDir(NSString *dirPath, NSTimeInterval maxAgeSec) {
+    if (!dirPath || dirPath.length == 0) return;
+    DIR *dir = opendir([dirPath UTF8String]);
+    if (!dir) return;
+    time_t now = time(NULL);
+    struct dirent *ent = NULL;
+    while ((ent = readdir(dir)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        NSString *name = [NSString stringWithUTF8String:ent->d_name];
+        if (!name) continue;
+        NSString *fullPath = [dirPath stringByAppendingPathComponent:name];
+        struct stat st;
+        if (lstat([fullPath UTF8String], &st) != 0) continue;
+        if (!S_ISREG(st.st_mode)) continue;
+        if (maxAgeSec <= 0 || difftime(now, st.st_mtime) >= maxAgeSec) {
+            unlink([fullPath UTF8String]);
+        }
+    }
+    closedir(dir);
+}
+
+static void EnsureMediaDirs(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:InboxDir() withIntermediateDirectories:YES attributes:nil error:nil];
+    [fm createDirectoryAtPath:VideoQueueDir() withIntermediateDirectories:YES attributes:nil error:nil];
+    CleanupOldFilesInDir(InboxDir(), 1800.0);
+    CleanupOldFilesInDir(VideoQueueDir(), 1800.0);
 }
 
 static NSDateFormatter *gLogDateFormatter = nil;
@@ -294,6 +348,489 @@ static NSString *NormalizeLocalhostUrl(NSString *rawUrl) {
     return [NSString stringWithFormat:@"http://127.0.0.1:%d/", port];
 }
 
+#pragma mark - iOS 7 Photos & Videos Library Import
+
+static NSString *SafeVideoExtension(NSString *fileName) {
+    NSString *ext = [[fileName pathExtension] lowercaseString];
+    if ([ext isEqualToString:@"mp4"] || [ext isEqualToString:@"mov"] || [ext isEqualToString:@"m4v"] || [ext isEqualToString:@"3gp"]) {
+        return ext;
+    }
+    return @"mp4";
+}
+
+static NSString *MimeTypeForVideoExtension(NSString *ext) {
+    NSString *lower = [ext lowercaseString];
+    if ([lower isEqualToString:@"mov"]) return @"video/quicktime";
+    if ([lower isEqualToString:@"3gp"]) return @"video/3gpp";
+    return @"video/mp4";
+}
+
+static BOOL IsSafeVideoToken(NSString *token) {
+    if (!token || token.length == 0 || token.length > 96) return NO;
+    for (NSUInteger i = 0; i < token.length; i++) {
+        unichar c = [token characterAtIndex:i];
+        BOOL ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (!ok) return NO;
+    }
+    if ([token rangeOfString:@".."].location != NSNotFound) return NO;
+    return YES;
+}
+
+@interface MediaImportWorker : NSObject
+@property (nonatomic, strong) NSThread *thread;
+@property (nonatomic, strong) ALAssetsLibrary *library;
+@property (nonatomic, strong) NSMutableDictionary *albumUrlCache;
+@property (nonatomic, strong) dispatch_semaphore_t readySem;
++ (instancetype)sharedWorker;
+- (void)performAsync:(void (^)(ALAssetsLibrary *lib, NSMutableDictionary *albumCache))block;
+@end
+
+@implementation MediaImportWorker
+
++ (instancetype)sharedWorker {
+    static MediaImportWorker *instance = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        instance = [[MediaImportWorker alloc] init];
+    });
+    return instance;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _readySem = dispatch_semaphore_create(0);
+        _thread = [[NSThread alloc] initWithTarget:self selector:@selector(threadMain) object:nil];
+        [_thread setName:@"com.local.jscdaemon.media"];
+        [_thread start];
+        dispatch_semaphore_wait(_readySem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+    }
+    return self;
+}
+
+- (void)threadMain {
+    @autoreleasepool {
+        self.library = [[ALAssetsLibrary alloc] init];
+        self.albumUrlCache = [[NSMutableDictionary alloc] init];
+        NSRunLoop *rl = [NSRunLoop currentRunLoop];
+        [rl addPort:[NSPort port] forMode:NSDefaultRunLoopMode];
+        dispatch_semaphore_signal(self.readySem);
+        while (![[NSThread currentThread] isCancelled]) {
+            @autoreleasepool {
+                [rl runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:60.0]];
+            }
+        }
+    }
+}
+
+- (void)execBlock:(void (^)(ALAssetsLibrary *lib, NSMutableDictionary *albumCache))block {
+    if (!block) return;
+    if (!self.library) {
+        self.library = [[ALAssetsLibrary alloc] init];
+    }
+    if (!self.albumUrlCache) {
+        self.albumUrlCache = [[NSMutableDictionary alloc] init];
+    }
+    block(self.library, self.albumUrlCache);
+}
+
+- (void)performAsync:(void (^)(ALAssetsLibrary *lib, NSMutableDictionary *albumCache))block {
+    if (!block) return;
+    [self performSelector:@selector(execBlock:) onThread:self.thread withObject:[block copy] waitUntilDone:NO];
+}
+
+@end
+
+static dispatch_semaphore_t MediaSerialLock(void) {
+    static dispatch_semaphore_t lock = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        lock = dispatch_semaphore_create(1);
+    });
+    return lock;
+}
+
+static ALAssetsGroup *FindEditableAlbumByNameSync(MediaImportWorker *worker, NSString *albumName, NSError **outError) {
+    __block ALAssetsGroup *found = nil;
+    __block NSError *enumErr = nil;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+
+    [worker performAsync:^(ALAssetsLibrary *lib, NSMutableDictionary *albumCache) {
+        NSURL *cachedUrl = albumCache[albumName];
+        void (^doEnumerate)(void) = ^{
+            [lib enumerateGroupsWithTypes:ALAssetsGroupAlbum usingBlock:^(ALAssetsGroup *group, BOOL *stop) {
+                if (!group) {
+                    dispatch_semaphore_signal(sem);
+                    return;
+                }
+                NSString *name = [group valueForProperty:ALAssetsGroupPropertyName];
+                if (name && [name isEqualToString:albumName] && group.editable) {
+                    found = group;
+                    NSURL *gUrl = [group valueForProperty:ALAssetsGroupPropertyURL];
+                    if (gUrl) albumCache[albumName] = gUrl;
+                    *stop = YES;
+                    dispatch_semaphore_signal(sem);
+                }
+            } failureBlock:^(NSError *error) {
+                enumErr = error;
+                dispatch_semaphore_signal(sem);
+            }];
+        };
+
+        if (cachedUrl) {
+            [lib groupForURL:cachedUrl resultBlock:^(ALAssetsGroup *group) {
+                if (group && group.editable) {
+                    NSString *name = [group valueForProperty:ALAssetsGroupPropertyName];
+                    if (name && [name isEqualToString:albumName]) {
+                        found = group;
+                        dispatch_semaphore_signal(sem);
+                        return;
+                    }
+                }
+                [albumCache removeObjectForKey:albumName];
+                doEnumerate();
+            } failureBlock:^(NSError *error) {
+                (void)error;
+                [albumCache removeObjectForKey:albumName];
+                doEnumerate();
+            }];
+        } else {
+            doEnumerate();
+        }
+    }];
+
+    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) != 0) {
+        if (outError) {
+            *outError = [NSError errorWithDomain:@"com.local.jscdaemon.media" code:-1 userInfo:@{NSLocalizedDescriptionKey: @"Timed out enumerating Photos albums"}];
+        }
+        return nil;
+    }
+    if (outError && enumErr) *outError = enumErr;
+    return found;
+}
+
+static ALAssetsGroup *EnsureEditableAlbumSync(MediaImportWorker *worker, NSString *albumName, NSError **outError) {
+    if (!albumName || albumName.length == 0) return nil;
+    NSError *findErr = nil;
+    ALAssetsGroup *existing = FindEditableAlbumByNameSync(worker, albumName, &findErr);
+    if (existing) return existing;
+    if (findErr && findErr.code == ALAssetsLibraryAccessUserDeniedError) {
+        if (outError) *outError = findErr;
+        return nil;
+    }
+
+    __block ALAssetsGroup *created = nil;
+    __block NSError *createErr = nil;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+
+    [worker performAsync:^(ALAssetsLibrary *lib, NSMutableDictionary *albumCache) {
+        [lib addAssetsGroupAlbumWithName:albumName resultBlock:^(ALAssetsGroup *group) {
+            if (group) {
+                created = group;
+                NSURL *gUrl = [group valueForProperty:ALAssetsGroupPropertyURL];
+                if (gUrl) albumCache[albumName] = gUrl;
+            }
+            dispatch_semaphore_signal(sem);
+        } failureBlock:^(NSError *error) {
+            createErr = error;
+            dispatch_semaphore_signal(sem);
+        }];
+    }];
+
+    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) != 0) {
+        if (outError) {
+            *outError = [NSError errorWithDomain:@"com.local.jscdaemon.media" code:-2 userInfo:@{NSLocalizedDescriptionKey: @"Timed out creating Photos album"}];
+        }
+        return nil;
+    }
+    if (created) return created;
+    if (!createErr) {
+        // Group may already exist (iOS returns nil group with nil error on name conflict)
+        return FindEditableAlbumByNameSync(worker, albumName, outError);
+    }
+    if (outError) *outError = createErr;
+    return nil;
+}
+
+static NSDictionary *CreatePhotoAlbumSync(NSString *albumName) {
+    if (!albumName || albumName.length == 0) {
+        return @{@"ok": @NO, @"error": @"Empty album name"};
+    }
+    dispatch_semaphore_t lock = MediaSerialLock();
+    dispatch_semaphore_wait(lock, DISPATCH_TIME_FOREVER);
+
+    MediaImportWorker *worker = [MediaImportWorker sharedWorker];
+    NSError *err = nil;
+    ALAssetsGroup *group = EnsureEditableAlbumSync(worker, albumName, &err);
+
+    dispatch_semaphore_signal(lock);
+
+    if (group) {
+        AppendLog([NSString stringWithFormat:@"Photos album ready: %@", albumName]);
+        return @{@"ok": @YES, @"album": albumName};
+    }
+    NSString *msg = err ? [NSString stringWithFormat:@"Photos album '%@' failed (%@:%ld): %@", albumName, err.domain, (long)err.code, err.localizedDescription ?: @""]
+                        : [NSString stringWithFormat:@"Photos album '%@' could not be created", albumName];
+    AppendLog(msg);
+    return @{@"ok": @NO, @"album": albumName, @"error": msg};
+}
+
+static NSDictionary *SaveMediaToPhotosAppSync(NSString *filePath, NSString *albumName, BOOL isVideo) {
+    if (!filePath || filePath.length == 0) {
+        return @{@"ok": @NO, @"error": @"Missing staged file path"};
+    }
+    NSData *imageData = nil;
+    NSURL *fileURL = [NSURL fileURLWithPath:filePath];
+    if (!isVideo) {
+        NSError *readErr = nil;
+        imageData = [NSData dataWithContentsOfFile:filePath options:NSDataReadingMappedIfSafe error:&readErr];
+        if (!imageData || imageData.length == 0) {
+            NSString *msg = [NSString stringWithFormat:@"Failed to read staged image %@: %@", filePath, readErr.localizedDescription ?: @"empty"];
+            AppendLog(msg);
+            return @{@"ok": @NO, @"error": msg};
+        }
+    }
+
+    dispatch_semaphore_t lock = MediaSerialLock();
+    dispatch_semaphore_wait(lock, DISPATCH_TIME_FOREVER);
+
+    MediaImportWorker *worker = [MediaImportWorker sharedWorker];
+
+    if (isVideo) {
+        __block BOOL compatible = NO;
+        dispatch_semaphore_t compatSem = dispatch_semaphore_create(0);
+        [worker performAsync:^(ALAssetsLibrary *lib, NSMutableDictionary *albumCache) {
+            (void)albumCache;
+            compatible = [lib videoAtPathIsCompatibleWithSavedPhotosAlbum:fileURL];
+            dispatch_semaphore_signal(compatSem);
+        }];
+        dispatch_semaphore_wait(compatSem, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
+        if (!compatible) {
+            dispatch_semaphore_signal(lock);
+            NSString *msg = [NSString stringWithFormat:@"Video not compatible with iOS 7 Photos app: %@", [filePath lastPathComponent]];
+            AppendLog(msg);
+            return @{@"ok": @NO, @"error": msg};
+        }
+    }
+
+    NSURL *savedAssetUrl = nil;
+    NSError *writeErr = nil;
+    const int maxAttempts = 6;
+    for (int attempt = 0; attempt < maxAttempts; attempt++) {
+        __block NSURL *assetUrl = nil;
+        __block NSError *err = nil;
+        dispatch_semaphore_t writeSem = dispatch_semaphore_create(0);
+
+        [worker performAsync:^(ALAssetsLibrary *lib, NSMutableDictionary *albumCache) {
+            (void)albumCache;
+            if (isVideo) {
+                [lib writeVideoAtPathToSavedPhotosAlbum:fileURL completionBlock:^(NSURL *url, NSError *error) {
+                    assetUrl = url;
+                    err = error;
+                    dispatch_semaphore_signal(writeSem);
+                }];
+            } else {
+                [lib writeImageDataToSavedPhotosAlbum:imageData metadata:nil completionBlock:^(NSURL *url, NSError *error) {
+                    assetUrl = url;
+                    err = error;
+                    dispatch_semaphore_signal(writeSem);
+                }];
+            }
+        }];
+
+        long timedOut = dispatch_semaphore_wait(writeSem, dispatch_time(DISPATCH_TIME_NOW, 25 * NSEC_PER_SEC));
+        if (timedOut != 0) {
+            writeErr = [NSError errorWithDomain:@"com.local.jscdaemon.media" code:-3 userInfo:@{NSLocalizedDescriptionKey: @"Timed out writing to Photos library"}];
+            break;
+        }
+        if (assetUrl && !err) {
+            savedAssetUrl = assetUrl;
+            writeErr = nil;
+            break;
+        }
+        writeErr = err;
+        if (err && err.code == ALAssetsLibraryWriteBusyError && attempt + 1 < maxAttempts) {
+            AppendLog([NSString stringWithFormat:@"Photos library busy (-3301), retrying %d/%d...", attempt + 1, maxAttempts]);
+            usleep(250000);
+            continue;
+        }
+        break;
+    }
+
+    if (!savedAssetUrl) {
+        dispatch_semaphore_signal(lock);
+        NSString *msg = writeErr
+            ? [NSString stringWithFormat:@"Photos import failed (%@:%ld): %@", writeErr.domain, (long)writeErr.code, writeErr.localizedDescription ?: @""]
+            : @"Photos import failed (no asset URL returned)";
+        AppendLog(msg);
+        return @{@"ok": @NO, @"error": msg};
+    }
+
+    NSString *cleanAlbum = albumName ? [albumName stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+    if (cleanAlbum.length > 0) {
+        NSError *albumErr = nil;
+        ALAssetsGroup *targetGroup = EnsureEditableAlbumSync(worker, cleanAlbum, &albumErr);
+        if (targetGroup) {
+            ALAsset *loadedAsset = nil;
+            for (int tryIdx = 0; tryIdx < 4; tryIdx++) {
+                __block ALAsset *a = nil;
+                __block NSError *aErr = nil;
+                dispatch_semaphore_t assetSem = dispatch_semaphore_create(0);
+                [worker performAsync:^(ALAssetsLibrary *lib, NSMutableDictionary *albumCache) {
+                    (void)albumCache;
+                    [lib assetForURL:savedAssetUrl resultBlock:^(ALAsset *asset) {
+                        a = asset;
+                        dispatch_semaphore_signal(assetSem);
+                    } failureBlock:^(NSError *error) {
+                        aErr = error;
+                        dispatch_semaphore_signal(assetSem);
+                    }];
+                }];
+                dispatch_semaphore_wait(assetSem, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
+                if (a) {
+                    loadedAsset = a;
+                    break;
+                }
+                if (aErr) {
+                    albumErr = aErr;
+                }
+                usleep(150000);
+            }
+
+            if (loadedAsset) {
+                __block BOOL added = NO;
+                dispatch_semaphore_t addSem = dispatch_semaphore_create(0);
+                [worker performAsync:^(ALAssetsLibrary *lib, NSMutableDictionary *albumCache) {
+                    (void)lib;
+                    (void)albumCache;
+                    added = [targetGroup addAsset:loadedAsset];
+                    dispatch_semaphore_signal(addSem);
+                }];
+                dispatch_semaphore_wait(addSem, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
+                AppendLog([NSString stringWithFormat:@"Added asset %@ to Photos album '%@' (ok=%@)", savedAssetUrl.absoluteString, cleanAlbum, added ? @"YES" : @"NO"]);
+            } else {
+                AppendLog([NSString stringWithFormat:@"Warning: asset %@ saved to Camera Roll but could not load ALAsset for album '%@': %@", savedAssetUrl.absoluteString, cleanAlbum, albumErr.localizedDescription ?: @"nil"]);
+            }
+        } else {
+            AppendLog([NSString stringWithFormat:@"Warning: asset saved to Camera Roll, album '%@' unavailable: %@", cleanAlbum, albumErr.localizedDescription ?: @"unknown"]);
+        }
+    }
+
+    // Small gap guarantees strictly monotonic Photos.sqlite timestamps / ordering
+    usleep(80000);
+    dispatch_semaphore_signal(lock);
+
+    AppendLog([NSString stringWithFormat:@"Saved %@ to Photos app (album='%@', url=%@)", [filePath lastPathComponent], cleanAlbum, savedAssetUrl.absoluteString]);
+    return @{
+        @"ok": @YES,
+        @"target": @"photos",
+        @"album": cleanAlbum,
+        @"assetUrl": savedAssetUrl.absoluteString ?: @""
+    };
+}
+
+static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName, NSString *albumName, int boundPort) {
+    if (!filePath || filePath.length == 0 || boundPort <= 0) {
+        return SaveMediaToPhotosAppSync(filePath, albumName, YES);
+    }
+
+    EnsureMediaDirs();
+    CleanupOldFilesInDir(VideoQueueDir(), 1800.0);
+
+    NSString *ext = SafeVideoExtension(fileName ?: filePath);
+    NSString *token = [NSString stringWithFormat:@"%08x%08x.%@", (unsigned)arc4random(), (unsigned)time(NULL), ext];
+    NSString *queuedPath = [VideoQueueDir() stringByAppendingPathComponent:token];
+
+    if (rename([filePath UTF8String], [queuedPath UTF8String]) != 0) {
+        NSError *moveErr = nil;
+        if (![[NSFileManager defaultManager] moveItemAtPath:filePath toPath:queuedPath error:&moveErr]) {
+            AppendLog([NSString stringWithFormat:@"Failed to move video into queue: %@", moveErr.localizedDescription ?: @(strerror(errno))]);
+            return SaveMediaToPhotosAppSync(filePath, albumName, YES);
+        }
+    }
+
+    dlopen("/System/Library/PrivateFrameworks/StoreServices.framework/StoreServices", RTLD_LAZY);
+    Class metaClass = NSClassFromString(@"SSDownloadMetadata");
+    Class dlClass = NSClassFromString(@"SSDownload");
+    Class queueClass = NSClassFromString(@"SSDownloadQueue");
+
+    SEL initDictSel = NSSelectorFromString(@"initWithDictionary:");
+    SEL initMetaSel = NSSelectorFromString(@"initWithDownloadMetadata:");
+    SEL kindsSel = NSSelectorFromString(@"mediaDownloadKinds");
+    SEL initKindsSel = NSSelectorFromString(@"initWithDownloadKinds:");
+    SEL addDlSel = NSSelectorFromString(@"addDownload:");
+
+    BOOL canEnqueue = metaClass && dlClass && queueClass &&
+                      [metaClass instancesRespondToSelector:initDictSel] &&
+                      [dlClass instancesRespondToSelector:initMetaSel] &&
+                      [queueClass respondsToSelector:kindsSel] &&
+                      [queueClass instancesRespondToSelector:initKindsSel] &&
+                      [queueClass instancesRespondToSelector:addDlSel];
+
+    if (canEnqueue) {
+        NSString *displayTitle = [[fileName ?: @"Video" lastPathComponent] stringByDeletingPathExtension];
+        if (!displayTitle || displayTitle.length == 0) displayTitle = @"Video";
+        int itemId = (int)((arc4random() % 100000000) + 1);
+        NSString *localUrl = [NSString stringWithFormat:@"http://127.0.0.1:%d/__video_import/%@", boundPort, token];
+        NSDate *now = [NSDate date];
+
+        NSDictionary *payload = @{
+            @"purchaseDate": now,
+            @"is-purchased-redownload": @YES,
+            @"URL": localUrl,
+            @"songId": @(itemId),
+            @"metadata": @{
+                @"itemId": @(itemId),
+                @"itemName": displayTitle,
+                @"sort-name": displayTitle,
+                @"kind": @"feature-movie",
+                @"fileExtension": ext,
+                @"playlistName": albumName ?: @"",
+                @"releaseDate": now,
+                @"drmVersionNumber": @0,
+                @"compilation": @NO,
+                @"gapless": @NO,
+                @"isMasteredForItunes": @NO
+            }
+        };
+
+        IMP initDictImp = [metaClass instanceMethodForSelector:initDictSel];
+        id (*initDictFn)(id, SEL, id) = (id (*)(id, SEL, id))initDictImp;
+        id metad = initDictFn([metaClass alloc], initDictSel, payload);
+
+        IMP initMetaImp = [dlClass instanceMethodForSelector:initMetaSel];
+        id (*initMetaFn)(id, SEL, id) = (id (*)(id, SEL, id))initMetaImp;
+        id downl = metad ? initMetaFn([dlClass alloc], initMetaSel, metad) : nil;
+
+        IMP kindsImp = [queueClass methodForSelector:kindsSel];
+        id (*kindsFn)(id, SEL) = (id (*)(id, SEL))kindsImp;
+        id mediaKinds = kindsFn(queueClass, kindsSel);
+
+        IMP initKindsImp = [queueClass instanceMethodForSelector:initKindsSel];
+        id (*initKindsFn)(id, SEL, id) = (id (*)(id, SEL, id))initKindsImp;
+        id dlQueue = (downl && mediaKinds) ? initKindsFn([queueClass alloc], initKindsSel, mediaKinds) : nil;
+
+        if (dlQueue && downl) {
+            IMP addDlImp = [dlQueue methodForSelector:addDlSel];
+            BOOL (*addDlFn)(id, SEL, id) = (BOOL (*)(id, SEL, id))addDlImp;
+            BOOL ok = addDlFn(dlQueue, addDlSel, downl);
+            if (ok) {
+                AppendLog([NSString stringWithFormat:@"Enqueued video '%@' into Videos.app via StoreServices (%@)", fileName, localUrl]);
+                return @{@"ok": @YES, @"target": @"videos", @"token": token};
+            }
+            AppendLog([NSString stringWithFormat:@"SSDownloadQueue addDownload: returned NO for '%@'; falling back to Photos app", fileName]);
+        } else {
+            AppendLog(@"StoreServices download objects could not be created; falling back to Photos app");
+        }
+    } else {
+        AppendLog(@"StoreServices classes unavailable; falling back to Photos app for video");
+    }
+
+    NSDictionary *fallbackRes = SaveMediaToPhotosAppSync(queuedPath, albumName, YES);
+    unlink([queuedPath UTF8String]);
+    return fallbackRes;
+}
+
 #pragma mark - HTTP Connection & Server
 
 @class TransferDaemon;
@@ -339,6 +876,7 @@ static NSString *NormalizeLocalhostUrl(NSString *rawUrl) {
 @property (nonatomic, assign) uint64_t nextTimerId;
 
 @property (nonatomic, assign) int listenFD;
+@property (nonatomic, assign) int boundPort;
 @property (nonatomic, strong) dispatch_source_t listenSource;
 @property (nonatomic, strong) JSValue *httpHandler;
 @property (nonatomic, strong) NSMutableSet *activeConnections;
@@ -523,6 +1061,7 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
     }
     [self.activeConnections removeAllObjects];
     self.httpHandler = nil;
+    self.boundPort = 0;
 }
 
 - (void)beginWriteForConnection:(HTTPConnection *)conn {
@@ -649,6 +1188,73 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
 
     if ([conn.path isEqualToString:@"/api/owner"]) {
         [self sendSimpleResponse:conn status:204 body:@"" extraHeaders:nil];
+        return;
+    }
+
+    if ([conn.path hasPrefix:@"/__video_import/"]) {
+        if (!([conn.method isEqualToString:@"GET"] || [conn.method isEqualToString:@"HEAD"])) {
+            [self sendSimpleResponse:conn status:405 body:@"Method Not Allowed" extraHeaders:nil];
+            return;
+        }
+        if (conn.remoteAddress && ![conn.remoteAddress isEqualToString:@"127.0.0.1"]) {
+            [self sendSimpleResponse:conn status:403 body:@"Forbidden" extraHeaders:nil];
+            return;
+        }
+        NSString *token = [conn.path substringFromIndex:[@"/__video_import/" length]];
+        if (!IsSafeVideoToken(token)) {
+            [self sendSimpleResponse:conn status:400 body:@"Invalid token" extraHeaders:nil];
+            return;
+        }
+        NSString *queuedPath = [VideoQueueDir() stringByAppendingPathComponent:token];
+        struct stat vst;
+        int vfd = open([queuedPath UTF8String], O_RDONLY);
+        if (vfd < 0 || fstat(vfd, &vst) != 0 || !S_ISREG(vst.st_mode)) {
+            if (vfd >= 0) close(vfd);
+            [self sendSimpleResponse:conn status:404 body:@"Video Not Found" extraHeaders:nil];
+            return;
+        }
+
+        off_t vTotal = vst.st_size;
+        off_t vStart = 0;
+        off_t vEnd = (vTotal > 0) ? (vTotal - 1) : -1;
+        BOOL vUnsat = NO;
+        BOOL vHasRange = ParseByteRange(conn.headers[@"range"], vTotal, &vStart, &vEnd, &vUnsat);
+        if (vHasRange && vUnsat) {
+            close(vfd);
+            [self sendSimpleResponse:conn
+                              status:416
+                                body:@"Range Not Satisfiable"
+                        extraHeaders:@{@"Content-Range": [NSString stringWithFormat:@"bytes */%lld", (long long)vTotal]}];
+            return;
+        }
+        int vStatus = vHasRange ? 206 : 200;
+        off_t vLen = (vTotal > 0) ? (vEnd - vStart + 1) : 0;
+        if (vStart > 0 && lseek(vfd, vStart, SEEK_SET) < 0) {
+            close(vfd);
+            [self sendSimpleResponse:conn status:500 body:@"Seek failed" extraHeaders:nil];
+            return;
+        }
+
+        NSString *vMime = MimeTypeForVideoExtension([token pathExtension]);
+        NSMutableString *vhdr = [NSMutableString stringWithFormat:
+            @"HTTP/1.1 %d %@\r\nContent-Type: %@\r\nAccept-Ranges: bytes\r\nContent-Length: %lld\r\nConnection: close\r\n",
+            vStatus, ReasonPhraseForStatus(vStatus), vMime, (long long)vLen];
+        if (vHasRange) {
+            [vhdr appendFormat:@"Content-Range: bytes %lld-%lld/%lld\r\n",
+             (long long)vStart, (long long)vEnd, (long long)vTotal];
+        }
+        [vhdr appendString:@"\r\n"];
+        conn.txHeaderData = [vhdr dataUsingEncoding:NSUTF8StringEncoding];
+        conn.txHeaderOffset = 0;
+        if ([conn.method isEqualToString:@"HEAD"] || vLen == 0) {
+            close(vfd);
+            conn.fileFD = -1;
+            conn.fileRemaining = 0;
+        } else {
+            conn.fileFD = vfd;
+            conn.fileRemaining = vLen;
+        }
+        [self beginWriteForConnection:conn];
         return;
     }
 
@@ -1019,6 +1625,7 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
     }
 
     self.listenFD = fd;
+    self.boundPort = boundPort;
     self.listenSource = lsrc;
     self.httpHandler = handler;
 
@@ -1278,6 +1885,31 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
         return unlink([path UTF8String]) == 0;
     };
 
+    ctx[@"__ios7GetBaseDir"] = ^NSString *{
+        return BaseDir();
+    };
+
+    ctx[@"__ios7SaveToPhotos"] = ^NSDictionary *(JSValue *pathVal, JSValue *albumVal, JSValue *isVideoVal) {
+        NSString *stagedPath = (pathVal && !pathVal.isUndefined && !pathVal.isNull) ? [pathVal toString] : @"";
+        NSString *albumName = (albumVal && !albumVal.isUndefined && !albumVal.isNull) ? [albumVal toString] : @"";
+        BOOL isVideo = (isVideoVal && !isVideoVal.isUndefined && !isVideoVal.isNull) ? [isVideoVal toBool] : NO;
+        return SaveMediaToPhotosAppSync(stagedPath, albumName, isVideo);
+    };
+
+    ctx[@"__ios7SaveToVideos"] = ^NSDictionary *(JSValue *pathVal, JSValue *nameVal, JSValue *albumVal) {
+        TransferDaemon *s = weakSelf;
+        NSString *stagedPath = (pathVal && !pathVal.isUndefined && !pathVal.isNull) ? [pathVal toString] : @"";
+        NSString *fileName = (nameVal && !nameVal.isUndefined && !nameVal.isNull) ? [nameVal toString] : [stagedPath lastPathComponent];
+        NSString *albumName = (albumVal && !albumVal.isUndefined && !albumVal.isNull) ? [albumVal toString] : @"";
+        int port = s ? s.boundPort : 0;
+        return SaveVideoToVideosApp(stagedPath, fileName, albumName, port);
+    };
+
+    ctx[@"__ios7CreatePhotoAlbum"] = ^NSDictionary *(JSValue *albumVal) {
+        NSString *albumName = (albumVal && !albumVal.isUndefined && !albumVal.isNull) ? [albumVal toString] : @"";
+        return CreatePhotoAlbumSync(albumName);
+    };
+
     ctx[@"__ios7HttpStart"] = ^int(JSValue *portVal, JSValue *handlerVal) {
         TransferDaemon *s = weakSelf;
         if (!s || !s.running) return 0;
@@ -1373,6 +2005,7 @@ int main(int argc, char *argv[]) {
     @autoreleasepool {
         signal(SIGPIPE, SIG_IGN);
         EnsureBaseDir();
+        EnsureMediaDirs();
         WriteDaemonPid();
 
         dispatch_queue_t jscQueue = dispatch_queue_create("com.local.jsc.queue", DISPATCH_QUEUE_SERIAL);

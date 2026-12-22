@@ -201,6 +201,26 @@ async function main(): Promise<void> {
     );
     assert.equal((await fetch(`${url}api/delete?id=${tallDto.id}`, { method: 'POST' })).status, 200);
 
+    // 4f. Nested folder upload preserves relative directory path
+    const nestedFolder = '2026-上传测试/子目录';
+    const nestedRes = await fetch(
+      `${url}api/upload?name=${encodeURIComponent('nested_01.txt')}&folder=${encodeURIComponent(nestedFolder)}&append=0&final=1`,
+      { method: 'POST', body: Buffer.from('nested-folder-content') }
+    );
+    assert.equal(nestedRes.status, 200);
+    const nestedJson = (await nestedRes.json()) as { ok: boolean; relPath: string };
+    assert.equal(nestedJson.ok, true);
+    assert.equal(nestedJson.relPath, `${nestedFolder}/nested_01.txt`);
+    const afterNested = (await (await fetch(`${url}api/files`)).json()) as {
+      folders: string[];
+      files: Array<{ id: string; name: string }>;
+    };
+    assert(afterNested.folders.includes(nestedFolder), 'Nested uploaded folder missing from /api/files folders');
+    const nestedDto = afterNested.files.find(f => f.name === `${nestedFolder}/nested_01.txt`);
+    assert(nestedDto, 'Nested uploaded file missing from /api/files');
+    assert.equal((await fetch(`${url}api/delete?id=${nestedDto.id}`, { method: 'POST' })).status, 200);
+    fs.rmdirSync(path.join(config.source, '2026-上传测试', '子目录'));
+
     // 5. Read flow: verify initial catalog items, image previews, Range header, and ZIP archive
     const apiRes = await fetch(`${url}api/files`);
     const apiPayload = (await apiRes.json()) as {

@@ -60,6 +60,8 @@ export interface AlbumConfig {
 export interface WriteChunkResult {
   fileName: string;
   relPath: string;
+  target?: 'photos' | 'videos' | 'file';
+  album?: string;
 }
 
 export interface CatalogPort {
@@ -70,7 +72,7 @@ export interface CatalogPort {
   hasArchive(): boolean;
   canWrite?(): boolean;
   resolveImage?(item: SharedItem, kind: 'thumb' | 'view'): Promise<string>;
-  writeFileChunk?(relFolder: string, fileName: string, bodyBase64: string, append: boolean): WriteChunkResult;
+  writeFileChunk?(relFolder: string, fileName: string, bodyBase64: string, append: boolean, isFinal?: boolean): WriteChunkResult;
   commitUploadFile?(
     relFolder: string,
     fileName: string,

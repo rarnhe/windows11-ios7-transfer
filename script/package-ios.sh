@@ -163,7 +163,11 @@ mkdir -p "$daemon_stage"
 
 cp "$daemon_bin" "$daemon_stage/jsc_daemon"
 chmod 0755 "$daemon_stage/jsc_daemon"
-ldid -S "$daemon_stage/jsc_daemon"
+if [ -f "$work/daemon/entitlements.plist" ]; then
+  ldid -S"$work/daemon/entitlements.plist" "$daemon_stage/jsc_daemon"
+else
+  ldid -S "$daemon_stage/jsc_daemon"
+fi
 
 cp "$tweak_bin" "$daemon_stage/TransferToggle.dylib"
 chmod 0755 "$daemon_stage/TransferToggle.dylib"
@@ -197,14 +201,19 @@ chown root:wheel /usr/local/bin/jsc_daemon 2>/dev/null || true
 chmod 0755 /usr/local/bin/jsc_daemon
 
 echo "[2/6] Installing /var/mobile/JSCTools/main.js..."
-mkdir -p /var/mobile/JSCTools
+mkdir -p /var/mobile/JSCTools /var/mobile/JSCTools/inbox /var/mobile/JSCTools/video_queue
 cp "$DIR/main.js" /var/mobile/JSCTools/main.js
 if [ ! -f /var/mobile/JSCTools/.state ]; then
   printf "0" > /var/mobile/JSCTools/.state
 fi
 chown -R mobile:mobile /var/mobile/JSCTools 2>/dev/null || true
-chmod 0755 /var/mobile/JSCTools
+chmod 0755 /var/mobile/JSCTools /var/mobile/JSCTools/inbox /var/mobile/JSCTools/video_queue
 chmod 0644 /var/mobile/JSCTools/main.js /var/mobile/JSCTools/.state
+if command -v sqlite3 >/dev/null 2>&1 && [ -f /var/mobile/Library/TCC/TCC.db ]; then
+  sqlite3 /var/mobile/Library/TCC/TCC.db \
+    "INSERT OR REPLACE INTO access (service, client, client_type, allowed, prompt_count) VALUES ('kTCCServicePhotos', 'com.local.jscdaemon', 0, 1, 1);" \
+    2>/dev/null || true
+fi
 
 if [ -d "$APP_SRC" ] && [ "$APP_SRC" != "/Applications/Transfer.app" ]; then
   echo "[3/6] Installing /Applications/Transfer.app..."
@@ -321,11 +330,17 @@ EOF
   cat > "$debroot/DEBIAN/postinst" << 'EOF'
 #!/bin/sh
 set -e
-mkdir -p /var/mobile/JSCTools
+mkdir -p /var/mobile/JSCTools /var/mobile/JSCTools/inbox /var/mobile/JSCTools/video_queue
 if [ ! -f /var/mobile/JSCTools/.state ]; then
   printf "0" > /var/mobile/JSCTools/.state
 fi
 chown -R mobile:mobile /var/mobile/JSCTools 2>/dev/null || true
+chmod 0755 /var/mobile/JSCTools /var/mobile/JSCTools/inbox /var/mobile/JSCTools/video_queue
+if command -v sqlite3 >/dev/null 2>&1 && [ -f /var/mobile/Library/TCC/TCC.db ]; then
+  sqlite3 /var/mobile/Library/TCC/TCC.db \
+    "INSERT OR REPLACE INTO access (service, client, client_type, allowed, prompt_count) VALUES ('kTCCServicePhotos', 'com.local.jscdaemon', 0, 1, 1);" \
+    2>/dev/null || true
+fi
 chown root:wheel \
   /Library/LaunchDaemons/com.local.jscdaemon.plist \
   /usr/local/bin/jsc_daemon \

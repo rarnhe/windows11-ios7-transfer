@@ -224,6 +224,17 @@ function testClassicJScriptCompilerAndSharedCodecs(): void {
     'assets/index.html lightbox must support edge-only reveal and Scheme B side page turn'
   );
   assert(indexHtml.includes('orientationchange'), 'assets/index.html must handle orientationchange');
+  assert(
+    indexHtml.includes('上传照片 / 视频 / 文件夹') &&
+      indexHtml.includes('id="folder-input"') &&
+      indexHtml.includes('webkitdirectory') &&
+      indexHtml.includes('webkitGetAsEntry'),
+    'assets/index.html must support folder selection and folder drag-and-drop'
+  );
+  assert(
+    indexHtml.includes('return compareNatural(a.sortKey, b.sortKey);'),
+    'assets/index.html upload queue must naturally sort files before sequential upload'
+  );
 }
 
 function testPairingAndCore(): void {

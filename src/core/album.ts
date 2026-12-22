@@ -56,8 +56,8 @@ export function startShareSession(deps: ShareSessionDeps, opts: ShareSessionOpti
         }
       : undefined,
     writeFileChunk: deps.catalog.writeFileChunk
-      ? function (relFolder: string, fileName: string, bodyBase64: string, append: boolean) {
-          return deps.catalog.writeFileChunk!(relFolder, fileName, bodyBase64, append);
+      ? function (relFolder: string, fileName: string, bodyBase64: string, append: boolean, isFinal?: boolean) {
+          return deps.catalog.writeFileChunk!(relFolder, fileName, bodyBase64, append, isFinal);
         }
       : undefined,
     commitUploadFile: deps.catalog.commitUploadFile
