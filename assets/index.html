@@ -150,24 +150,6 @@ h1{
   -webkit-box-shadow:0 2px 6px rgba(22,61,89,0.25),inset 0 1px 0 rgba(255,255,255,0.22);
   box-shadow:0 2px 6px rgba(22,61,89,0.25),inset 0 1px 0 rgba(255,255,255,0.22);
 }
-.upload-menu-wrap{position:relative;display:inline-block;vertical-align:middle}
-.upload-menu{
-  display:none;position:absolute;left:0;top:100%;z-index:40;
-  margin-top:-2px;min-width:196px;padding:6px;
-  background:#fff;border:1px solid #cfc8b8;
-  -webkit-border-radius:10px;border-radius:10px;
-  -webkit-box-shadow:0 10px 28px rgba(18,32,27,0.18);
-  box-shadow:0 10px 28px rgba(18,32,27,0.18);
-}
-.upload-menu.is-open{display:block}
-.upload-menu-item{
-  display:block;width:100%;text-align:left;
-  padding:9px 12px;border:0;background:transparent;
-  color:#1d3b34;font-size:13px;font-weight:600;
-  -webkit-border-radius:7px;border-radius:7px;
-  cursor:pointer;-webkit-appearance:none;
-}
-.upload-menu-item:hover,.upload-menu-item:active{background:#eaf2f8;color:#174263}
 .btn-danger{background:#fff5f4;border-color:#e2b2ac;color:#a8332a}
 .btn-subtle{background:#f5f2ea;border-color:#d2cbb9;color:#3f514b}
 .btn-hidden{display:none}
@@ -458,21 +440,15 @@ h1{
 
     <div class="actions">
       <button id="btn-download-all" class="btn btn-primary" type="button">顺序下载全部</button>
-      <span class="upload-menu-wrap">
-        <button id="btn-upload" class="btn btn-upload" type="button">上传照片 / 视频 / 文件夹</button>
-        <div id="upload-menu" class="upload-menu" role="menu">
-          <button id="btn-pick-files" class="upload-menu-item" type="button" role="menuitem">选择照片 / 视频 / 文件</button>
-          <button id="btn-pick-folder" class="upload-menu-item" type="button" role="menuitem">选择文件夹</button>
-        </div>
-      </span>
-      <button id="btn-mkdir" class="btn btn-subtle" type="button">新建文件夹</button>
+      <button id="btn-upload" class="btn btn-upload" type="button">上传照片 / 视频</button>
+      <button id="btn-upload-folder" class="btn btn-upload" type="button">上传文件夹</button>
       <a id="btn-zip" class="btn btn-hidden" href="album.zip">下载整册 ZIP</a>
       <button id="btn-slideshow" class="btn btn-subtle btn-hidden" type="button">▶ 幻灯播放</button>
       <button id="btn-refresh" class="btn btn-subtle" type="button">刷新列表</button>
     </div>
 
     <div id="drop-zone" class="drop-zone">
-      当前上传目标目录：<strong id="upload-target-label">根目录 (/)</strong> · 点击「上传照片 / 视频 / 文件夹」或直接将文件 / 文件夹拖拽至此处上传
+      当前上传目标目录：<strong id="upload-target-label">根目录 (/)</strong> · 点击「上传照片 / 视频」或「上传文件夹」，也可直接将文件 / 文件夹拖拽至此处上传
     </div>
 
     <div id="up-panel" class="dl-panel is-upload" aria-live="polite">
@@ -527,7 +503,7 @@ h1{
   </main>
 
   <footer class="footer">
-    可信局域网免密直连：打开网址即拥有完整读写权限（上传文件、新建目录、顺序下载全部、删除文件）。
+    可信局域网免密直连：打开网址即拥有完整读写权限（上传照片/视频、上传文件夹、顺序下载全部、删除文件）。
   </footer>
 </div>
 
@@ -876,7 +852,7 @@ h1{
 
     var canWrite = meta.canWrite !== false;
     el('btn-upload').className = canWrite ? 'btn btn-upload' : 'btn btn-upload btn-hidden';
-    el('btn-mkdir').className = canWrite ? 'btn btn-subtle' : 'btn btn-subtle btn-hidden';
+    el('btn-upload-folder').className = canWrite ? 'btn btn-upload' : 'btn btn-upload btn-hidden';
     el('drop-zone').style.display = canWrite ? 'block' : 'none';
     el('stage-del').style.display = canWrite ? 'inline-block' : 'none';
     updateUploadTargetLabel();
@@ -1192,7 +1168,7 @@ h1{
       var empty = document.createElement('div');
       empty.className = 'empty';
       empty.textContent = allFiles.length === 0
-        ? '共享目录暂为空，可点击上方「上传照片 / 文件」直接写入文件。'
+        ? '共享目录暂为空，可点击上方「上传照片 / 视频」或「上传文件夹」直接写入文件。'
         : '当前筛选条件下没有可显示的文件。';
       content.appendChild(empty);
       moreBtn.className = 'btn btn-subtle btn-hidden';
@@ -1278,6 +1254,7 @@ h1{
     el('btn-up-cancel').className = upState.running ? 'btn btn-danger' : 'btn btn-danger btn-hidden';
     el('btn-up-close').className = upState.running ? 'btn btn-subtle btn-hidden' : 'btn btn-subtle';
     el('btn-upload').disabled = upState.running;
+    el('btn-upload-folder').disabled = upState.running;
   }
 
   function clearUploadStallTimer() {
@@ -1726,37 +1703,6 @@ h1{
     }
   }
 
-  function promptCreateFolder() {
-    var name = window.prompt('请输入新建子文件夹名称（例如 2026-旅行）：', '');
-    if (!name) { return; }
-    var clean = trimStr(name).replace(/^[\\/]+|[\\/]+$/g, '');
-    if (!clean) { return; }
-    var fullRel = activeFolder ? (activeFolder + '/' + clean) : clean;
-
-    var xhr = new XMLHttpRequest();
-    xhr.open('POST', 'api/mkdir?folder=' + encodeURIComponent(fullRel), true);
-    xhr.onreadystatechange = function () {
-      if (xhr.readyState !== 4) { return; }
-      if (xhr.status >= 200 && xhr.status < 300) {
-        var created = fullRel;
-        try {
-          var data = JSON.parse(xhr.responseText || '{}');
-          if (data && data.folder) { created = String(data.folder); }
-        } catch (e) {}
-        if (extraFolders.indexOf(created) < 0) {
-          extraFolders.push(created);
-        }
-        activeFolder = created;
-        rebuildFolderSelect();
-        el('folder-select').value = created;
-        applyFilter();
-      } else {
-        window.alert('新建文件夹失败 (' + xhr.status + ')');
-      }
-    };
-    try { xhr.send(''); } catch (e) {}
-  }
-
   // ===== Sequential Download All ("顺序下载全部") =====
   function updateDownloadPanel(statusText, pct, isError) {
     var panel = el('dl-panel');
@@ -2127,42 +2073,16 @@ h1{
 
   var fileInput = el('file-input');
   var folderInput = el('folder-input');
-  var uploadMenu = el('upload-menu');
-  function closeUploadMenu() {
-    if (uploadMenu) {
-      uploadMenu.className = 'upload-menu';
-    }
-  }
-  function toggleUploadMenu(ev) {
-    if (ev && ev.stopPropagation) { ev.stopPropagation(); }
-    if (upState.running || !uploadMenu) { return; }
-    uploadMenu.className = uploadMenu.className.indexOf('is-open') >= 0 ? 'upload-menu' : 'upload-menu is-open';
-  }
-  el('btn-upload').onclick = toggleUploadMenu;
-  el('btn-pick-files').onclick = function (ev) {
-    if (ev && ev.stopPropagation) { ev.stopPropagation(); }
-    closeUploadMenu();
+  el('btn-upload').onclick = function () {
     if (upState.running) { return; }
     try { fileInput.value = ''; } catch (e) {}
     fileInput.click();
   };
-  el('btn-pick-folder').onclick = function (ev) {
-    if (ev && ev.stopPropagation) { ev.stopPropagation(); }
-    closeUploadMenu();
+  el('btn-upload-folder').onclick = function () {
     if (upState.running) { return; }
     try { folderInput.value = ''; } catch (e) {}
     folderInput.click();
   };
-  if (typeof document.addEventListener === 'function') {
-    document.addEventListener('click', function (ev) {
-      var target = ev && ev.target;
-      while (target) {
-        if (target === uploadMenu || target === el('btn-upload')) { return; }
-        target = target.parentNode;
-      }
-      closeUploadMenu();
-    }, false);
-  }
   fileInput.onchange = function () {
     if (fileInput.files && fileInput.files.length) {
       startUploadFiles(fileInput.files);
@@ -2177,7 +2097,6 @@ h1{
   el('btn-up-close').onclick = function () {
     el('up-panel').className = 'dl-panel is-upload';
   };
-  el('btn-mkdir').onclick = promptCreateFolder;
 
   function collectDroppedEntries(items, onDone) {
     var collected = [];
@@ -2278,7 +2197,6 @@ h1{
     stopDragEvent(ev);
     heroCard.className = 'hero';
     dropZone.className = 'drop-zone';
-    closeUploadMenu();
     if (meta.canWrite === false) { return false; }
     var dt = ev.dataTransfer;
     if (dt && dt.items && dt.items.length && typeof dt.items[0].webkitGetAsEntry === 'function') {

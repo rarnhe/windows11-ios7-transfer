@@ -225,11 +225,15 @@ function testClassicJScriptCompilerAndSharedCodecs(): void {
   );
   assert(indexHtml.includes('orientationchange'), 'assets/index.html must handle orientationchange');
   assert(
-    indexHtml.includes('上传照片 / 视频 / 文件夹') &&
+    indexHtml.includes('上传照片 / 视频') &&
+      indexHtml.includes('上传文件夹') &&
+      indexHtml.includes('id="btn-upload-folder"') &&
       indexHtml.includes('id="folder-input"') &&
       indexHtml.includes('webkitdirectory') &&
-      indexHtml.includes('webkitGetAsEntry'),
-    'assets/index.html must support folder selection and folder drag-and-drop'
+      indexHtml.includes('webkitGetAsEntry') &&
+      !indexHtml.includes('id="btn-mkdir"') &&
+      !indexHtml.includes('新建文件夹'),
+    'assets/index.html must expose standalone photo/video and folder upload buttons without mkdir button'
   );
   assert(
     indexHtml.includes('return compareNatural(a.sortKey, b.sortKey);'),
