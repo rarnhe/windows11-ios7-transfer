@@ -43,7 +43,6 @@ export function startShareSession(deps: ShareSessionDeps, opts: ShareSessionOpti
     return 'http://' + lanIp + ':' + String(effectivePort) + '/';
   }
 
-  var initialItems = deps.catalog.list(rootDir);
   var router = createSimpleShareRouter({
     host: deps.hostKind,
     title: deps.catalog.title(),
@@ -86,7 +85,7 @@ export function startShareSession(deps: ShareSessionDeps, opts: ShareSessionOpti
 
   var shareUrl = getShareUrl();
   if (deps.log) {
-    deps.log.info('Share ready (read/write): ' + shareUrl + ' (' + String(initialItems.length) + ' files from ' + rootDir + ')');
+    deps.log.info('Share ready (read/write): ' + shareUrl + ' (root=' + rootDir + ')');
   }
   if (opts.openBrowser && deps.browser) {
     deps.browser.open(shareUrl);
@@ -95,7 +94,7 @@ export function startShareSession(deps: ShareSessionDeps, opts: ShareSessionOpti
   return {
     port: boundPort,
     url: shareUrl,
-    count: initialItems.length,
+    count: 0,
     rootDir: rootDir,
     stop: function () {
       deps.server.stop();

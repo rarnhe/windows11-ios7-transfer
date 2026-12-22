@@ -5,6 +5,7 @@
 #import <objc/runtime.h>
 #include <substrate.h>
 #include <notify.h>
+#include <dlfcn.h>
 #include <sys/socket.h>
 #include <sys/select.h>
 #include <sys/time.h>
@@ -56,6 +57,7 @@ static void (*orig_SBUIController_activateApplicationAnimated)(id, SEL, id) = NU
 + (instancetype)sharedInstance;
 - (id)model;
 - (BOOL)isEditing;
+- (BOOL)isShowingHomescreen;
 - (id)icon;
 - (void)setHighlighted:(BOOL)highlighted;
 - (id)expectedIconForDisplayIdentifier:(NSString *)identifier;
@@ -269,6 +271,28 @@ static void EnsureDaemonRunning(void) {
     }
 }
 
+static void OpenLocalhostViaWorkspaceFallback(NSURL *url) {
+    dlopen("/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY);
+    Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
+    SEL defaultSel = NSSelectorFromString(@"defaultWorkspace");
+    SEL openSel = NSSelectorFromString(@"openURL:");
+
+    if (workspaceClass && [workspaceClass respondsToSelector:defaultSel]) {
+        IMP defaultImp = [workspaceClass methodForSelector:defaultSel];
+        id (*getDefault)(id, SEL) = (id (*)(id, SEL))defaultImp;
+        id workspace = getDefault(workspaceClass, defaultSel);
+        if (workspace && [workspace respondsToSelector:openSel]) {
+            IMP openImp = [workspace methodForSelector:openSel];
+            BOOL (*openFn)(id, SEL, NSURL *) = (BOOL (*)(id, SEL, NSURL *))openImp;
+            if (openFn(workspace, openSel, url)) {
+                return;
+            }
+        }
+    }
+
+    [[UIApplication sharedApplication] openURL:url];
+}
+
 static void OpenLocalhostInSafari(void) {
     NSURL *url = [NSURL URLWithString:kLocalhostUrl];
     UIApplication *app = [UIApplication sharedApplication];
@@ -277,7 +301,7 @@ static void OpenLocalhostInSafari(void) {
     } else if ([app respondsToSelector:@selector(applicationOpenURL:)]) {
         [app applicationOpenURL:url];
     } else {
-        [app openURL:url];
+        OpenLocalhostViaWorkspaceFallback(url);
     }
 }
 
@@ -286,7 +310,7 @@ static void WaitForLocalPortAndOpenSafari(uint64_t expectedGeneration) {
         EnsureDaemonRunning();
 
         BOOL ready = NO;
-        for (int attempt = 0; attempt < 100; attempt++) {
+        for (int attempt = 0; attempt < 160; attempt++) {
             if (gToggleGeneration != expectedGeneration || !ReadToggleState()) {
                 return;
             }
@@ -294,7 +318,7 @@ static void WaitForLocalPortAndOpenSafari(uint64_t expectedGeneration) {
                 ready = YES;
                 break;
             }
-            if (attempt == 10 || attempt == 30) {
+            if (attempt == 10 || attempt == 30 || attempt == 70) {
                 notify_post(kNotifyStart);
                 EnsureDaemonRunning();
             }
@@ -310,6 +334,15 @@ static void WaitForLocalPortAndOpenSafari(uint64_t expectedGeneration) {
                 return;
             }
             OpenLocalhostInSafari();
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (gToggleGeneration != expectedGeneration || !ReadToggleState()) {
+                    return;
+                }
+                UIApplication *app = [UIApplication sharedApplication];
+                if ([app respondsToSelector:@selector(isShowingHomescreen)] && [app isShowingHomescreen]) {
+                    OpenLocalhostViaWorkspaceFallback([NSURL URLWithString:kLocalhostUrl]);
+                }
+            });
         });
     });
 }

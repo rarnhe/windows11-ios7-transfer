@@ -207,21 +207,21 @@ function testClassicJScriptCompilerAndSharedCodecs(): void {
   const indexHtml = fs.readFileSync(path.resolve(process.cwd(), 'assets/index.html'), 'utf8');
   assert(indexHtml.includes('function compareNatural('), 'assets/index.html must include compareNatural');
   assert(
-    indexHtml.includes('max-width:100%;max-height:100%;width:auto;height:auto'),
-    'assets/index.html .tile-img must preserve natural aspect ratio'
+    indexHtml.includes('background-size:cover'),
+    'assets/index.html .tile-img must fill frame with background-size:cover'
   );
   assert(
-    indexHtml.includes('body.is-portrait .tile-ratio{padding-top:133.3333%}'),
-    'assets/index.html must use 3:4 thumbnail frame in portrait orientation'
+    indexHtml.includes('syncTileFrameFromFirstImage') && indexHtml.includes('tile-ratio-style'),
+    'assets/index.html must unify frame ratio from first visible image and screen ratio'
   );
   assert(
-    indexHtml.includes('body.is-landscape .tile-ratio{padding-top:75%}'),
-    'assets/index.html must use 4:3 thumbnail frame in landscape orientation'
+    indexHtml.includes('#screen{position:absolute;left:0;right:0;top:0;bottom:0') &&
+      indexHtml.includes("el('stage').className = 'clean'"),
+    'assets/index.html lightbox must open in-page fullscreen with floating controls hidden'
   );
   assert(
-    indexHtml.includes('body.client-windows .tile-ratio.is-image{padding-top:0') &&
-      indexHtml.includes('width:100%;height:auto'),
-    'assets/index.html must eliminate whitespace inside image frames on Windows'
+    indexHtml.includes('edgeTop') && indexHtml.includes('edgeBottom') && indexHtml.includes('sideZone'),
+    'assets/index.html lightbox must support edge-only reveal and Scheme B side page turn'
   );
   assert(indexHtml.includes('orientationchange'), 'assets/index.html must handle orientationchange');
 }

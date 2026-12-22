@@ -51,8 +51,6 @@ export function createSimpleShareRouter(opts: SimpleRouterOptions): (req: ShareR
     return opts.listFolders ? opts.listFolders() : [];
   }
 
-  refresh();
-
   return function handleRequest(req: ShareRequest): ShareResponse {
     var method = (req.method || 'GET').toUpperCase();
     var rawUrl = req.url || req.path || '/';
