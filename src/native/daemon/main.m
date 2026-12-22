@@ -1,14 +1,19 @@
 #import <Foundation/Foundation.h>
 #import <JavaScriptCore/JavaScriptCore.h>
 #import <AssetsLibrary/AssetsLibrary.h>
+#import <AVFoundation/AVFoundation.h>
+#import <CoreMedia/CoreMedia.h>
 #include <notify.h>
 #include <dlfcn.h>
 #include <dirent.h>
 #include <ifaddrs.h>
 #include <arpa/inet.h>
 #include <net/if.h>
+#include <netdb.h>
+#include <math.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <netinet/in.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -396,6 +401,7 @@ static NSString *SafeVideoExtension(NSString *fileName) {
 static NSString *MimeTypeForVideoExtension(NSString *ext) {
     NSString *lower = [ext lowercaseString];
     if ([lower isEqualToString:@"mov"]) return @"video/quicktime";
+    if ([lower isEqualToString:@"m4v"]) return @"video/x-m4v";
     if ([lower isEqualToString:@"3gp"]) return @"video/3gpp";
     return @"video/mp4";
 }
@@ -744,6 +750,26 @@ static NSDictionary *SaveMediaToPhotosAppSync(NSString *filePath, NSString *albu
     };
 }
 
+static id gPersistentDownloadQueue = nil;
+
+static id SharedMediaDownloadQueue(Class queueClass, SEL kindsSel, SEL initKindsSel) {
+    if (gPersistentDownloadQueue) {
+        return gPersistentDownloadQueue;
+    }
+    if (!queueClass || ![queueClass respondsToSelector:kindsSel] || ![queueClass instancesRespondToSelector:initKindsSel]) {
+        return nil;
+    }
+    IMP kindsImp = [queueClass methodForSelector:kindsSel];
+    id (*kindsFn)(id, SEL) = (id (*)(id, SEL))kindsImp;
+    id mediaKinds = kindsFn(queueClass, kindsSel);
+    if (!mediaKinds) return nil;
+
+    IMP initKindsImp = [queueClass instanceMethodForSelector:initKindsSel];
+    id (*initKindsFn)(id, SEL, id) = (id (*)(id, SEL, id))initKindsImp;
+    gPersistentDownloadQueue = initKindsFn([queueClass alloc], initKindsSel, mediaKinds);
+    return gPersistentDownloadQueue;
+}
+
 static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName, NSString *albumName, int boundPort) {
     if (!filePath || filePath.length == 0 || boundPort <= 0) {
         return SaveMediaToPhotosAppSync(filePath, albumName, YES);
@@ -763,6 +789,15 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
             return SaveMediaToPhotosAppSync(filePath, albumName, YES);
         }
     }
+
+    struct stat qst;
+    long long fileSize = (stat([queuedPath UTF8String], &qst) == 0) ? (long long)qst.st_size : 0;
+    AVURLAsset *avAsset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:queuedPath] options:nil];
+    double durSec = avAsset ? CMTimeGetSeconds(avAsset.duration) : 0.0;
+    long long durationMs = (isfinite(durSec) && durSec > 0.0) ? (long long)(durSec * 1000.0) : 0;
+    BOOL playable = avAsset ? avAsset.playable : NO;
+    AppendLog([NSString stringWithFormat:@"Preparing Videos.app import: file='%@' token=%@ size=%lld durationMs=%lld playable=%@",
+               fileName, token, fileSize, durationMs, playable ? @"YES" : @"NO"]);
 
     dlopen("/System/Library/PrivateFrameworks/StoreServices.framework/StoreServices", RTLD_LAZY);
     Class metaClass = NSClassFromString(@"SSDownloadMetadata");
@@ -785,27 +820,52 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
     if (canEnqueue) {
         NSString *displayTitle = [[fileName ?: @"Video" lastPathComponent] stringByDeletingPathExtension];
         if (!displayTitle || displayTitle.length == 0) displayTitle = @"Video";
+        NSString *albumTitle = (albumName && albumName.length > 0) ? albumName : @"Transfer Videos";
+        NSDate *now = [NSDate date];
+        NSDateComponents *comps = [[NSCalendar currentCalendar] components:NSCalendarUnitYear fromDate:now];
+        int currentYear = comps ? (int)comps.year : 2026;
         int itemId = (int)((arc4random() % 100000000) + 1);
         NSString *localUrl = [NSString stringWithFormat:@"http://127.0.0.1:%d/__video_import/%@", boundPort, token];
-        NSDate *now = [NSDate date];
 
         NSDictionary *payload = @{
             @"purchaseDate": now,
             @"is-purchased-redownload": @YES,
             @"URL": localUrl,
+            @"artworkURL": @"",
+            @"artwork-urls": @{
+                @"default": @{
+                    @"url": @""
+                },
+                @"image-type": @"download-queue-item"
+            },
             @"songId": @(itemId),
             @"metadata": @{
+                @"artistName": @"Transfer",
+                @"compilation": @NO,
+                @"composerName": @"",
+                @"copyright": @"",
+                @"description": @"",
+                @"longDescription": @"",
+                @"drmVersionNumber": @0,
+                @"duration": @(durationMs),
+                @"explicit": @0,
+                @"fileExtension": ext,
+                @"gapless": @NO,
+                @"genre": @"Video",
+                @"isMasteredForItunes": @NO,
                 @"itemId": @(itemId),
                 @"itemName": displayTitle,
-                @"sort-name": displayTitle,
-                @"kind": @"feature-movie",
-                @"fileExtension": ext,
-                @"playlistName": albumName ?: @"",
+                @"kind": @"music-video",
+                @"playlistArtistName": @"Transfer",
+                @"playlistName": albumTitle,
                 @"releaseDate": now,
-                @"drmVersionNumber": @0,
-                @"compilation": @NO,
-                @"gapless": @NO,
-                @"isMasteredForItunes": @NO
+                @"sort-album": albumTitle,
+                @"sort-artist": @"Transfer",
+                @"sort-composer": @"",
+                @"sort-name": displayTitle,
+                @"trackCount": @1,
+                @"trackNumber": @1,
+                @"year": @(currentYear)
             }
         };
 
@@ -817,20 +877,14 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
         id (*initMetaFn)(id, SEL, id) = (id (*)(id, SEL, id))initMetaImp;
         id downl = metad ? initMetaFn([dlClass alloc], initMetaSel, metad) : nil;
 
-        IMP kindsImp = [queueClass methodForSelector:kindsSel];
-        id (*kindsFn)(id, SEL) = (id (*)(id, SEL))kindsImp;
-        id mediaKinds = kindsFn(queueClass, kindsSel);
-
-        IMP initKindsImp = [queueClass instanceMethodForSelector:initKindsSel];
-        id (*initKindsFn)(id, SEL, id) = (id (*)(id, SEL, id))initKindsImp;
-        id dlQueue = (downl && mediaKinds) ? initKindsFn([queueClass alloc], initKindsSel, mediaKinds) : nil;
+        id dlQueue = SharedMediaDownloadQueue(queueClass, kindsSel, initKindsSel);
 
         if (dlQueue && downl) {
             IMP addDlImp = [dlQueue methodForSelector:addDlSel];
             BOOL (*addDlFn)(id, SEL, id) = (BOOL (*)(id, SEL, id))addDlImp;
             BOOL ok = addDlFn(dlQueue, addDlSel, downl);
             if (ok) {
-                AppendLog([NSString stringWithFormat:@"Enqueued video '%@' into Videos.app via StoreServices (%@)", fileName, localUrl]);
+                AppendLog([NSString stringWithFormat:@"Enqueued music-video '%@' into Videos.app (%@)", fileName, localUrl]);
                 return @{@"ok": @YES, @"target": @"videos", @"token": token};
             }
             AppendLog([NSString stringWithFormat:@"SSDownloadQueue addDownload: returned NO for '%@'; falling back to Photos app", fileName]);
@@ -845,6 +899,575 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
     unlink([queuedPath UTF8String]);
     return fallbackRes;
 }
+
+#pragma mark - URL Helpers & Local Album Enumeration / Push
+
+static NSString *PercentEncodeQueryValue(NSString *raw) {
+    if (!raw || raw.length == 0) return @"";
+    NSData *utf8 = [raw dataUsingEncoding:NSUTF8StringEncoding];
+    if (!utf8 || utf8.length == 0) return @"";
+    const uint8_t *bytes = (const uint8_t *)utf8.bytes;
+    NSMutableString *out = [NSMutableString stringWithCapacity:utf8.length * 2];
+    static const char hex[] = "0123456789ABCDEF";
+    for (NSUInteger i = 0; i < utf8.length; i++) {
+        uint8_t c = bytes[i];
+        BOOL unreserved = (c >= 'A' && c <= 'Z') ||
+                          (c >= 'a' && c <= 'z') ||
+                          (c >= '0' && c <= '9') ||
+                          c == '-' || c == '_' || c == '.' || c == '~';
+        if (unreserved) {
+            [out appendFormat:@"%c", (char)c];
+        } else {
+            [out appendFormat:@"%%%c%c", hex[(c >> 4) & 0x0f], hex[c & 0x0f]];
+        }
+    }
+    return out;
+}
+
+static NSString *ParseQueryParam(NSString *query, NSString *key) {
+    if (!query || query.length == 0 || !key || key.length == 0) return @"";
+    NSArray *pairs = [query componentsSeparatedByString:@"&"];
+    for (NSString *pair in pairs) {
+        if (pair.length == 0) continue;
+        NSRange eq = [pair rangeOfString:@"="];
+        NSString *k = (eq.location == NSNotFound) ? pair : [pair substringToIndex:eq.location];
+        NSString *v = (eq.location == NSNotFound) ? @"" : [pair substringFromIndex:eq.location + 1];
+        NSString *decodedKey = [[k stringByReplacingOccurrencesOfString:@"+" withString:@" "] stringByReplacingPercentEscapesUsingEncoding:NSUTF8StringEncoding] ?: k;
+        if ([decodedKey isEqualToString:key]) {
+            return [[v stringByReplacingOccurrencesOfString:@"+" withString:@" "] stringByReplacingPercentEscapesUsingEncoding:NSUTF8StringEncoding] ?: v;
+        }
+    }
+    return @"";
+}
+
+static BOOL IsSpringBoardTweakActive(void);
+
+static BOOL TriggerSystemUploadNotification(NSString *title, NSString *message) {
+    NSString *safeTitle = (title && title.length > 0) ? title : @"上传完成";
+    NSString *safeMsg = (message && message.length > 0) ? message : @"";
+    if (safeMsg.length == 0) return NO;
+
+    AppendLog([NSString stringWithFormat:@"Upload complete notification: %@ - %@", safeTitle, safeMsg]);
+    if (IsSpringBoardTweakActive()) {
+        EnsureBaseDir();
+        NSDictionary *payload = @{
+            @"title": safeTitle,
+            @"message": safeMsg,
+            @"ts": @([[NSDate date] timeIntervalSince1970])
+        };
+        if ([payload writeToFile:NotifyPlistPath() atomically:YES]) {
+            notify_post("com.local.jsc.notify");
+            return YES;
+        }
+        AppendLog(@"Failed to write .notify.plist; falling back to CFUserNotificationDisplayNotice");
+    }
+    ShowFallbackSystemNotice(safeTitle, safeMsg);
+    return YES;
+}
+
+static NSArray *ListLocalPhotosAlbumsSync(NSError **outError) {
+    MediaImportWorker *worker = [MediaImportWorker sharedWorker];
+    __block NSMutableArray *cameraRolls = [[NSMutableArray alloc] init];
+    __block NSMutableArray *customAlbums = [[NSMutableArray alloc] init];
+    __block NSError *enumErr = nil;
+    __block BOOL signaled = NO;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    void (^signalOnce)(void) = ^{
+        if (!signaled) {
+            signaled = YES;
+            dispatch_semaphore_signal(sem);
+        }
+    };
+
+    [worker performAsync:^(ALAssetsLibrary *lib, NSMutableDictionary *albumCache) {
+        (void)albumCache;
+        [lib enumerateGroupsWithTypes:ALAssetsGroupAll usingBlock:^(ALAssetsGroup *group, BOOL *stop) {
+            (void)stop;
+            if (!group) {
+                signalOnce();
+                return;
+            }
+            NSInteger count = [group numberOfAssets];
+            if (count <= 0) return;
+            NSString *name = [group valueForProperty:ALAssetsGroupPropertyName];
+            NSURL *gUrl = [group valueForProperty:ALAssetsGroupPropertyURL];
+            NSNumber *gTypeNum = [group valueForProperty:ALAssetsGroupPropertyType];
+            if (!name || name.length == 0 || !gUrl) return;
+            BOOL isCameraRoll = (gTypeNum && [gTypeNum unsignedIntegerValue] == ALAssetsGroupSavedPhotos);
+            NSDictionary *entry = @{
+                @"id": gUrl.absoluteString,
+                @"name": name,
+                @"count": @((long long)count),
+                @"isCameraRoll": @(isCameraRoll)
+            };
+            if (isCameraRoll) {
+                [cameraRolls addObject:entry];
+            } else {
+                [customAlbums addObject:entry];
+            }
+        } failureBlock:^(NSError *error) {
+            enumErr = error;
+            signalOnce();
+        }];
+    }];
+
+    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) != 0) {
+        if (outError) {
+            *outError = [NSError errorWithDomain:@"com.local.jscdaemon.media" code:-10 userInfo:@{NSLocalizedDescriptionKey: @"Timed out listing Photos albums"}];
+        }
+        return nil;
+    }
+    if (enumErr) {
+        if (outError) *outError = enumErr;
+        return nil;
+    }
+    [cameraRolls addObjectsFromArray:customAlbums];
+    return cameraRolls;
+}
+
+static BOOL SendAllBytes(int sock, const uint8_t *bytes, size_t len, BOOL (^isCancelled)(void)) {
+    size_t sent = 0;
+    while (sent < len) {
+        if (isCancelled && isCancelled()) return NO;
+        ssize_t n = send(sock, bytes + sent, len - sent, 0);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return NO;
+        }
+        if (n == 0) return NO;
+        sent += (size_t)n;
+    }
+    return YES;
+}
+
+static int ConnectTcpHostPort(NSString *host, int port) {
+    if (!host || host.length == 0 || port <= 0 || port > 65535) return -1;
+    char portStr[16];
+    snprintf(portStr, sizeof(portStr), "%d", port);
+
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+
+    struct addrinfo *res = NULL;
+    if (getaddrinfo([host UTF8String], portStr, &hints, &res) != 0 || !res) {
+        return -1;
+    }
+
+    int sock = -1;
+    for (struct addrinfo *p = res; p != NULL; p = p->ai_next) {
+        sock = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        if (sock < 0) continue;
+
+        int one = 1;
+        setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+        struct timeval sndTv;
+        sndTv.tv_sec = 30;
+        sndTv.tv_usec = 0;
+        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &sndTv, sizeof(sndTv));
+        struct timeval rcvTv;
+        rcvTv.tv_sec = 60;
+        rcvTv.tv_usec = 0;
+        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &rcvTv, sizeof(rcvTv));
+
+        if (connect(sock, p->ai_addr, p->ai_addrlen) == 0) {
+            break;
+        }
+        close(sock);
+        sock = -1;
+    }
+
+    freeaddrinfo(res);
+    return sock;
+}
+
+@interface AlbumPushManager : NSObject
+@property (nonatomic, strong) dispatch_queue_t pushQueue;
+@property (nonatomic, strong) NSLock *stateLock;
+@property (nonatomic, assign) BOOL running;
+@property (nonatomic, assign) BOOL finished;
+@property (nonatomic, assign) BOOL cancelled;
+@property (nonatomic, copy) NSString *albumName;
+@property (nonatomic, assign) NSInteger total;
+@property (nonatomic, assign) NSInteger done;
+@property (nonatomic, assign) NSInteger failed;
+@property (nonatomic, assign) NSInteger currentIndex;
+@property (nonatomic, copy) NSString *currentName;
+@property (nonatomic, assign) long long currentBytesSent;
+@property (nonatomic, assign) long long currentBytesTotal;
+@property (nonatomic, copy) NSString *lastError;
++ (instancetype)sharedManager;
+- (BOOL)startPushAlbumUrl:(NSString *)albumUrlStr
+                albumName:(NSString *)albumName
+             targetOrigin:(NSString *)targetOrigin
+               baseFolder:(NSString *)baseFolder
+                    error:(NSString **)outError;
+- (void)cancelPush;
+- (NSDictionary *)statusSnapshot;
+@end
+
+@implementation AlbumPushManager
+
++ (instancetype)sharedManager {
+    static AlbumPushManager *instance = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        instance = [[AlbumPushManager alloc] init];
+    });
+    return instance;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _pushQueue = dispatch_queue_create("com.local.jsc.push", DISPATCH_QUEUE_SERIAL);
+        _stateLock = [[NSLock alloc] init];
+        _albumName = @"";
+        _currentName = @"";
+        _lastError = @"";
+    }
+    return self;
+}
+
+- (void)cancelPush {
+    [self.stateLock lock];
+    self.cancelled = YES;
+    [self.stateLock unlock];
+}
+
+- (BOOL)isCancelledFlag {
+    [self.stateLock lock];
+    BOOL c = self.cancelled;
+    [self.stateLock unlock];
+    return c;
+}
+
+- (NSDictionary *)statusSnapshot {
+    [self.stateLock lock];
+    NSDictionary *snap = @{
+        @"ok": @YES,
+        @"running": @(self.running),
+        @"finished": @(self.finished),
+        @"cancelled": @(self.cancelled),
+        @"albumName": self.albumName ?: @"",
+        @"total": @((long long)self.total),
+        @"done": @((long long)self.done),
+        @"failed": @((long long)self.failed),
+        @"currentIndex": @((long long)self.currentIndex),
+        @"currentName": self.currentName ?: @"",
+        @"currentBytesSent": @(self.currentBytesSent),
+        @"currentBytesTotal": @(self.currentBytesTotal),
+        @"lastError": self.lastError ?: @""
+    };
+    [self.stateLock unlock];
+    return snap;
+}
+
+- (BOOL)startPushAlbumUrl:(NSString *)albumUrlStr
+                albumName:(NSString *)albumName
+             targetOrigin:(NSString *)targetOrigin
+               baseFolder:(NSString *)baseFolder
+                    error:(NSString **)outError {
+    if (!albumUrlStr || albumUrlStr.length == 0) {
+        if (outError) *outError = @"Missing albumUrl";
+        return NO;
+    }
+    NSURL *albumUrl = [NSURL URLWithString:albumUrlStr];
+    if (!albumUrl) {
+        if (outError) *outError = @"Invalid albumUrl";
+        return NO;
+    }
+    NSString *trimmedTarget = targetOrigin ? [targetOrigin stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+    if (![trimmedTarget hasPrefix:@"http://"]) {
+        if (outError) *outError = @"target must start with http://";
+        return NO;
+    }
+    NSURL *targetUrl = [NSURL URLWithString:trimmedTarget];
+    NSString *targetHost = targetUrl ? targetUrl.host : nil;
+    int targetPort = (targetUrl && targetUrl.port && [targetUrl.port intValue] > 0) ? [targetUrl.port intValue] : 80;
+    if (!targetHost || targetHost.length == 0) {
+        if (outError) *outError = @"Invalid target host";
+        return NO;
+    }
+
+    NSString *safeAlbumName = (albumName && albumName.length > 0) ? albumName : @"iPadAlbum";
+    NSString *cleanBase = baseFolder ? [baseFolder stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+    NSString *destFolder = (cleanBase.length > 0) ? [cleanBase stringByAppendingPathComponent:safeAlbumName] : safeAlbumName;
+
+    [self.stateLock lock];
+    if (self.running) {
+        [self.stateLock unlock];
+        if (outError) *outError = @"An album upload is already running";
+        return NO;
+    }
+    self.running = YES;
+    self.finished = NO;
+    self.cancelled = NO;
+    self.albumName = safeAlbumName;
+    self.total = 0;
+    self.done = 0;
+    self.failed = 0;
+    self.currentIndex = 0;
+    self.currentName = @"";
+    self.currentBytesSent = 0;
+    self.currentBytesTotal = 0;
+    self.lastError = @"";
+    [self.stateLock unlock];
+
+    AppendLog([NSString stringWithFormat:@"Starting album push '%@' -> %@:%d (folder='%@')",
+               safeAlbumName, targetHost, targetPort, destFolder]);
+
+    dispatch_async(self.pushQueue, ^{
+        [self executePushAlbumUrl:albumUrl
+                        albumName:safeAlbumName
+                       destFolder:destFolder
+                       targetHost:targetHost
+                       targetPort:targetPort];
+    });
+    return YES;
+}
+
+- (void)executePushAlbumUrl:(NSURL *)albumUrl
+                  albumName:(NSString *)albumName
+                 destFolder:(NSString *)destFolder
+                 targetHost:(NSString *)targetHost
+                 targetPort:(int)targetPort {
+    MediaImportWorker *worker = [MediaImportWorker sharedWorker];
+    __block NSMutableArray *assets = [[NSMutableArray alloc] init];
+    __block NSError *enumErr = nil;
+    __block BOOL groupSignaled = NO;
+    dispatch_semaphore_t groupSem = dispatch_semaphore_create(0);
+    void (^signalGroupOnce)(void) = ^{
+        if (!groupSignaled) {
+            groupSignaled = YES;
+            dispatch_semaphore_signal(groupSem);
+        }
+    };
+
+    [worker performAsync:^(ALAssetsLibrary *lib, NSMutableDictionary *albumCache) {
+        (void)albumCache;
+        [lib groupForURL:albumUrl resultBlock:^(ALAssetsGroup *group) {
+            if (!group) {
+                signalGroupOnce();
+                return;
+            }
+            __block NSInteger seq = 0;
+            [group enumerateAssetsUsingBlock:^(ALAsset *result, NSUInteger index, BOOL *stop) {
+                (void)index;
+                (void)stop;
+                if (!result) {
+                    signalGroupOnce();
+                    return;
+                }
+                seq++;
+                NSURL *aUrl = [result valueForProperty:ALAssetPropertyAssetURL];
+                ALAssetRepresentation *rep = [result defaultRepresentation];
+                if (!aUrl || !rep) return;
+                NSString *fname = [rep filename];
+                if (!fname || fname.length == 0) {
+                    NSString *type = [result valueForProperty:ALAssetPropertyType];
+                    NSString *ext = [type isEqualToString:ALAssetTypeVideo] ? @"MOV" : @"JPG";
+                    fname = [NSString stringWithFormat:@"IMG_%04ld.%@", (long)seq, ext];
+                }
+                long long sz = [rep size];
+                if (sz <= 0) return;
+                [assets addObject:@{
+                    @"assetUrl": aUrl,
+                    @"fileName": fname,
+                    @"size": @(sz)
+                }];
+            }];
+        } failureBlock:^(NSError *error) {
+            enumErr = error;
+            signalGroupOnce();
+        }];
+    }];
+
+    long groupWait = dispatch_semaphore_wait(groupSem, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC));
+    if (groupWait != 0 || enumErr) {
+        NSString *errText = enumErr ? (enumErr.localizedDescription ?: @"Album access failed") : @"Timed out reading album";
+        [self.stateLock lock];
+        self.running = NO;
+        self.finished = YES;
+        self.lastError = errText;
+        [self.stateLock unlock];
+        AppendLog([NSString stringWithFormat:@"Album push '%@' failed enumerating: %@", albumName, errText]);
+        return;
+    }
+
+    NSInteger totalCount = (NSInteger)assets.count;
+    [self.stateLock lock];
+    self.total = totalCount;
+    [self.stateLock unlock];
+
+    NSString *encFolder = PercentEncodeQueryValue(destFolder);
+    NSString *hostHeader = (targetPort == 80) ? targetHost : [NSString stringWithFormat:@"%@:%d", targetHost, targetPort];
+    const NSUInteger chunkCap = 65536;
+    uint8_t *buf = (uint8_t *)malloc(chunkCap);
+    if (!buf) {
+        [self.stateLock lock];
+        self.running = NO;
+        self.finished = YES;
+        self.lastError = @"Out of memory";
+        [self.stateLock unlock];
+        return;
+    }
+
+    __weak AlbumPushManager *weakSelf = self;
+    BOOL (^checkCancel)(void) = ^BOOL{
+        AlbumPushManager *s = weakSelf;
+        return !s || [s isCancelledFlag];
+    };
+
+    for (NSInteger i = 0; i < totalCount; i++) {
+        if ([self isCancelledFlag]) break;
+
+        NSDictionary *item = assets[i];
+        NSURL *aUrl = item[@"assetUrl"];
+        NSString *fileName = item[@"fileName"];
+        long long totalSize = [item[@"size"] longLongValue];
+
+        [self.stateLock lock];
+        self.currentIndex = i + 1;
+        self.currentName = fileName;
+        self.currentBytesSent = 0;
+        self.currentBytesTotal = totalSize;
+        [self.stateLock unlock];
+
+        __block ALAssetRepresentation *loadedRep = nil;
+        dispatch_semaphore_t assetSem = dispatch_semaphore_create(0);
+        [worker performAsync:^(ALAssetsLibrary *lib, NSMutableDictionary *albumCache) {
+            (void)albumCache;
+            [lib assetForURL:aUrl resultBlock:^(ALAsset *asset) {
+                loadedRep = asset ? [asset defaultRepresentation] : nil;
+                dispatch_semaphore_signal(assetSem);
+            } failureBlock:^(NSError *error) {
+                (void)error;
+                dispatch_semaphore_signal(assetSem);
+            }];
+        }];
+        dispatch_semaphore_wait(assetSem, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC));
+
+        if (!loadedRep) {
+            [self.stateLock lock];
+            self.failed++;
+            self.lastError = [NSString stringWithFormat:@"Cannot read asset %@", fileName];
+            [self.stateLock unlock];
+            continue;
+        }
+
+        long long exactSize = [loadedRep size];
+        if (exactSize > 0) totalSize = exactSize;
+
+        int sock = ConnectTcpHostPort(targetHost, targetPort);
+        if (sock < 0) {
+            [self.stateLock lock];
+            self.failed++;
+            self.lastError = [NSString stringWithFormat:@"Connect failed to %@", hostHeader];
+            [self.stateLock unlock];
+            AppendLog([NSString stringWithFormat:@"Album push connect failed for %@ -> %@", fileName, hostHeader]);
+            continue;
+        }
+
+        NSString *encName = PercentEncodeQueryValue(fileName);
+        NSString *reqHdr = [NSString stringWithFormat:
+            @"POST /api/upload?name=%@&folder=%@&append=0&final=1 HTTP/1.1\r\n"
+            @"Host: %@\r\n"
+            @"Content-Type: application/octet-stream\r\n"
+            @"Content-Length: %lld\r\n"
+            @"Connection: close\r\n\r\n",
+            encName, encFolder, hostHeader, totalSize];
+        NSData *hdrData = [reqHdr dataUsingEncoding:NSUTF8StringEncoding];
+        BOOL sendOk = SendAllBytes(sock, (const uint8_t *)hdrData.bytes, hdrData.length, checkCancel);
+
+        long long offset = 0;
+        while (sendOk && offset < totalSize) {
+            if ([self isCancelledFlag]) {
+                sendOk = NO;
+                break;
+            }
+            long long rem = totalSize - offset;
+            NSUInteger toRead = (rem > (long long)chunkCap) ? chunkCap : (NSUInteger)rem;
+            NSError *readErr = nil;
+            NSUInteger got = [loadedRep getBytes:buf fromOffset:offset length:toRead error:&readErr];
+            if (got == 0) {
+                AppendLog([NSString stringWithFormat:@"ALAssetRepresentation getBytes returned 0 for %@ at %lld: %@",
+                           fileName, offset, readErr.localizedDescription ?: @"eof"]);
+                sendOk = NO;
+                break;
+            }
+            if (!SendAllBytes(sock, buf, got, checkCancel)) {
+                sendOk = NO;
+                break;
+            }
+            offset += (long long)got;
+            [self.stateLock lock];
+            self.currentBytesSent = offset;
+            [self.stateLock unlock];
+        }
+
+        BOOL itemOk = NO;
+        if (sendOk) {
+            char respBuf[512];
+            memset(respBuf, 0, sizeof(respBuf));
+            ssize_t r = recv(sock, respBuf, sizeof(respBuf) - 1, 0);
+            if (r > 0) {
+                NSString *respStr = [[NSString alloc] initWithBytes:respBuf length:(NSUInteger)r encoding:NSISOLatin1StringEncoding] ?: @"";
+                if ([respStr hasPrefix:@"HTTP/1.1 2"] || [respStr hasPrefix:@"HTTP/1.0 2"]) {
+                    itemOk = YES;
+                } else {
+                    NSRange nl = [respStr rangeOfString:@"\r\n"];
+                    NSString *firstLine = (nl.location != NSNotFound) ? [respStr substringToIndex:nl.location] : respStr;
+                    [self.stateLock lock];
+                    self.lastError = firstLine;
+                    [self.stateLock unlock];
+                }
+            } else {
+                [self.stateLock lock];
+                self.lastError = @"No HTTP response";
+                [self.stateLock unlock];
+            }
+        } else if (![self isCancelledFlag]) {
+            [self.stateLock lock];
+            self.lastError = [NSString stringWithFormat:@"Upload failed: %@", fileName];
+            [self.stateLock unlock];
+        }
+
+        close(sock);
+
+        if ([self isCancelledFlag]) break;
+        [self.stateLock lock];
+        if (itemOk) {
+            self.done++;
+        } else {
+            self.failed++;
+        }
+        [self.stateLock unlock];
+    }
+
+    free(buf);
+
+    [self.stateLock lock];
+    self.running = NO;
+    self.finished = YES;
+    NSInteger finalDone = self.done;
+    NSInteger finalFailed = self.failed;
+    BOOL wasCancelled = self.cancelled;
+    [self.stateLock unlock];
+
+    AppendLog([NSString stringWithFormat:@"Album push '%@' finished (done=%ld, failed=%ld, total=%ld, cancelled=%@)",
+               albumName, (long)finalDone, (long)finalFailed, (long)totalCount, wasCancelled ? @"YES" : @"NO"]);
+
+    if (!wasCancelled && totalCount > 0) {
+        NSString *nTitle = (finalFailed > 0) ? @"相簿上传结束（有失败项）" : @"相簿上传完成";
+        NSString *nBody = [NSString stringWithFormat:@"「%@」：成功 %ld 个，失败 %ld 个（共 %ld 个）",
+                           albumName, (long)finalDone, (long)finalFailed, (long)totalCount];
+        TriggerSystemUploadNotification(nTitle, nBody);
+    }
+}
+
+@end
 
 #pragma mark - HTTP Connection & Server
 
@@ -1194,6 +1817,28 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
     [self beginWriteForConnection:conn];
 }
 
+- (void)sendJsonResponse:(HTTPConnection *)conn status:(int)status object:(id)obj cors:(BOOL)cors {
+    NSData *bodyData = nil;
+    if (obj) {
+        bodyData = [NSJSONSerialization dataWithJSONObject:obj options:0 error:nil];
+    }
+    if (!bodyData) {
+        bodyData = [@"{}" dataUsingEncoding:NSUTF8StringEncoding];
+    }
+    NSMutableString *hdr = [NSMutableString stringWithFormat:
+        @"HTTP/1.1 %d %@\r\nContent-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: %lu\r\nConnection: close\r\n",
+        status, ReasonPhraseForStatus(status), (unsigned long)bodyData.length];
+    if (cors) {
+        [hdr appendString:@"Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\n"];
+    }
+    [hdr appendString:@"\r\n"];
+    conn.txHeaderData = [hdr dataUsingEncoding:NSUTF8StringEncoding];
+    conn.txHeaderOffset = 0;
+    conn.txBodyData = [conn.method isEqualToString:@"HEAD"] ? nil : bodyData;
+    conn.txBodyOffset = 0;
+    [self beginWriteForConnection:conn];
+}
+
 - (void)dispatchHTTPRequest:(HTTPConnection *)conn {
     if (conn.closed) return;
     if (!self.running || !self.httpHandler || self.httpHandler.isUndefined || self.httpHandler.isNull) {
@@ -1204,6 +1849,98 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
     if ([conn.path isEqualToString:@"/api/owner"]) {
         [self sendSimpleResponse:conn status:204 body:@"" extraHeaders:nil];
         return;
+    }
+
+    if ([conn.path isEqualToString:@"/api/local-albums"] ||
+        [conn.path isEqualToString:@"/api/push-album"] ||
+        [conn.path isEqualToString:@"/api/push-status"] ||
+        [conn.path isEqualToString:@"/api/push-cancel"]) {
+        if (conn.remoteAddress && ![conn.remoteAddress isEqualToString:@"127.0.0.1"]) {
+            [self sendJsonResponse:conn status:403 object:@{@"ok": @NO, @"error": @"Loopback only"} cors:NO];
+            return;
+        }
+        if ([conn.method isEqualToString:@"OPTIONS"]) {
+            [self sendSimpleResponse:conn
+                              status:204
+                                body:@""
+                        extraHeaders:@{
+                            @"Access-Control-Allow-Origin": @"*",
+                            @"Access-Control-Allow-Methods": @"GET, POST, OPTIONS",
+                            @"Access-Control-Allow-Headers": @"Content-Type",
+                            @"Cache-Control": @"no-store"
+                        }];
+            return;
+        }
+        if ([conn.path isEqualToString:@"/api/local-albums"]) {
+            if (![conn.method isEqualToString:@"GET"]) {
+                [self sendJsonResponse:conn status:405 object:@{@"ok": @NO, @"error": @"Method Not Allowed"} cors:YES];
+                return;
+            }
+            NSError *albumErr = nil;
+            NSArray *albums = ListLocalPhotosAlbumsSync(&albumErr);
+            if (!albums) {
+                [self sendJsonResponse:conn
+                                status:500
+                                object:@{@"ok": @NO, @"error": albumErr.localizedDescription ?: @"Failed to list albums"}
+                                  cors:YES];
+                return;
+            }
+            [self sendJsonResponse:conn status:200 object:@{@"ok": @YES, @"albums": albums} cors:YES];
+            return;
+        }
+        if ([conn.path isEqualToString:@"/api/push-album"]) {
+            if (![conn.method isEqualToString:@"POST"]) {
+                [self sendJsonResponse:conn status:405 object:@{@"ok": @NO, @"error": @"Method Not Allowed"} cors:YES];
+                return;
+            }
+            NSString *albumUrl = ParseQueryParam(conn.query, @"albumUrl");
+            NSString *albumName = ParseQueryParam(conn.query, @"albumName");
+            NSString *target = ParseQueryParam(conn.query, @"target");
+            NSString *baseFolder = ParseQueryParam(conn.query, @"baseFolder");
+            if (albumUrl.length == 0 && conn.contentLength > 0) {
+                NSUInteger bStart = conn.headerEndOffset + 4;
+                if (conn.rxBuffer.length >= bStart + (NSUInteger)conn.contentLength) {
+                    NSData *bData = [conn.rxBuffer subdataWithRange:NSMakeRange(bStart, (NSUInteger)conn.contentLength)];
+                    NSString *bText = [[NSString alloc] initWithData:bData encoding:NSUTF8StringEncoding] ?: @"";
+                    if (bText.length > 0) {
+                        if (albumUrl.length == 0) albumUrl = ParseQueryParam(bText, @"albumUrl");
+                        if (albumName.length == 0) albumName = ParseQueryParam(bText, @"albumName");
+                        if (target.length == 0) target = ParseQueryParam(bText, @"target");
+                        if (baseFolder.length == 0) baseFolder = ParseQueryParam(bText, @"baseFolder");
+                    }
+                }
+            }
+            NSString *errMsg = nil;
+            BOOL started = [[AlbumPushManager sharedManager] startPushAlbumUrl:albumUrl
+                                                                     albumName:albumName
+                                                                  targetOrigin:target
+                                                                    baseFolder:baseFolder
+                                                                         error:&errMsg];
+            if (!started) {
+                int code = (errMsg && [errMsg rangeOfString:@"already running"].location != NSNotFound) ? 409 : 400;
+                [self sendJsonResponse:conn status:code object:@{@"ok": @NO, @"error": errMsg ?: @"Invalid request"} cors:YES];
+                return;
+            }
+            [self sendJsonResponse:conn status:200 object:@{@"ok": @YES, @"started": @YES} cors:YES];
+            return;
+        }
+        if ([conn.path isEqualToString:@"/api/push-status"]) {
+            if (![conn.method isEqualToString:@"GET"]) {
+                [self sendJsonResponse:conn status:405 object:@{@"ok": @NO, @"error": @"Method Not Allowed"} cors:YES];
+                return;
+            }
+            [self sendJsonResponse:conn status:200 object:[[AlbumPushManager sharedManager] statusSnapshot] cors:YES];
+            return;
+        }
+        if ([conn.path isEqualToString:@"/api/push-cancel"]) {
+            if (![conn.method isEqualToString:@"POST"]) {
+                [self sendJsonResponse:conn status:405 object:@{@"ok": @NO, @"error": @"Method Not Allowed"} cors:YES];
+                return;
+            }
+            [[AlbumPushManager sharedManager] cancelPush];
+            [self sendJsonResponse:conn status:200 object:@{@"ok": @YES} cors:YES];
+            return;
+        }
     }
 
     if ([conn.path hasPrefix:@"/__video_import/"]) {
@@ -1225,6 +1962,8 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
         int vfd = open([queuedPath UTF8String], O_RDONLY);
         if (vfd < 0 || fstat(vfd, &vst) != 0 || !S_ISREG(vst.st_mode)) {
             if (vfd >= 0) close(vfd);
+            AppendLog([NSString stringWithFormat:@"video_import %@ %@ range=%@ -> 404 (not found)",
+                       conn.method, token, conn.headers[@"range"] ?: @"-"]);
             [self sendSimpleResponse:conn status:404 body:@"Video Not Found" extraHeaders:nil];
             return;
         }
@@ -1236,6 +1975,8 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
         BOOL vHasRange = ParseByteRange(conn.headers[@"range"], vTotal, &vStart, &vEnd, &vUnsat);
         if (vHasRange && vUnsat) {
             close(vfd);
+            AppendLog([NSString stringWithFormat:@"video_import %@ %@ range=%@ -> 416 (0/%lld bytes)",
+                       conn.method, token, conn.headers[@"range"] ?: @"-", (long long)vTotal]);
             [self sendSimpleResponse:conn
                               status:416
                                 body:@"Range Not Satisfiable"
@@ -1251,14 +1992,23 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
         }
 
         NSString *vMime = MimeTypeForVideoExtension([token pathExtension]);
+        NSString *vEtag = [NSString stringWithFormat:@"\"%@-%lld-%ld\"", token, (long long)vTotal, (long)vst.st_mtime];
+        struct tm gm;
+        gmtime_r(&vst.st_mtime, &gm);
+        char lmBuf[64];
+        strftime(lmBuf, sizeof(lmBuf), "%a, %d %b %Y %H:%M:%S GMT", &gm);
+
         NSMutableString *vhdr = [NSMutableString stringWithFormat:
-            @"HTTP/1.1 %d %@\r\nContent-Type: %@\r\nAccept-Ranges: bytes\r\nContent-Length: %lld\r\nConnection: close\r\n",
-            vStatus, ReasonPhraseForStatus(vStatus), vMime, (long long)vLen];
+            @"HTTP/1.1 %d %@\r\nContent-Type: %@\r\nAccept-Ranges: bytes\r\nETag: %@\r\nLast-Modified: %s\r\nContent-Length: %lld\r\nConnection: close\r\n",
+            vStatus, ReasonPhraseForStatus(vStatus), vMime, vEtag, lmBuf, (long long)vLen];
         if (vHasRange) {
             [vhdr appendFormat:@"Content-Range: bytes %lld-%lld/%lld\r\n",
              (long long)vStart, (long long)vEnd, (long long)vTotal];
         }
         [vhdr appendString:@"\r\n"];
+        AppendLog([NSString stringWithFormat:@"video_import %@ %@ range=%@ -> %d (%lld/%lld bytes)",
+                   conn.method, token, conn.headers[@"range"] ?: @"-", vStatus, (long long)vLen, (long long)vTotal]);
+
         conn.txHeaderData = [vhdr dataUsingEncoding:NSUTF8StringEncoding];
         conn.txHeaderOffset = 0;
         if ([conn.method isEqualToString:@"HEAD"] || vLen == 0) {
@@ -1927,26 +2677,8 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
 
     ctx[@"__ios7NotifyUploadComplete"] = ^BOOL(JSValue *titleVal, JSValue *msgVal) {
         NSString *title = (titleVal && !titleVal.isUndefined && !titleVal.isNull) ? [titleVal toString] : @"上传完成";
-        if (title.length == 0) title = @"上传完成";
         NSString *message = (msgVal && !msgVal.isUndefined && !msgVal.isNull) ? [msgVal toString] : @"";
-        if (message.length == 0) return NO;
-
-        AppendLog([NSString stringWithFormat:@"Upload complete notification: %@ - %@", title, message]);
-        if (IsSpringBoardTweakActive()) {
-            EnsureBaseDir();
-            NSDictionary *payload = @{
-                @"title": title,
-                @"message": message,
-                @"ts": @([[NSDate date] timeIntervalSince1970])
-            };
-            if ([payload writeToFile:NotifyPlistPath() atomically:YES]) {
-                notify_post("com.local.jsc.notify");
-                return YES;
-            }
-            AppendLog(@"Failed to write .notify.plist; falling back to CFUserNotificationDisplayNotice");
-        }
-        ShowFallbackSystemNotice(title, message);
-        return YES;
+        return TriggerSystemUploadNotification(title, message);
     };
 
     ctx[@"__ios7HttpStart"] = ^int(JSValue *portVal, JSValue *handlerVal) {

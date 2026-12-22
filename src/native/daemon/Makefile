@@ -5,7 +5,7 @@ include $(THEOS)/makefiles/common.mk
 
 TOOL_NAME = jsc_daemon
 jsc_daemon_FILES = main.m
-jsc_daemon_FRAMEWORKS = Foundation JavaScriptCore AssetsLibrary
+jsc_daemon_FRAMEWORKS = Foundation JavaScriptCore AssetsLibrary AVFoundation CoreMedia
 jsc_daemon_CFLAGS = -fobjc-arc -fno-objc-exceptions -fno-exceptions -fno-threadsafe-statics -I../includes -Iincludes -Wno-expansion-to-defined -Wno-deprecated-declarations
 jsc_daemon_CODESIGN_FLAGS = -Sentitlements.plist
 

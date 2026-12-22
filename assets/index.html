@@ -382,6 +382,57 @@ h1{
 }
 #stage.clean #stage-nav,#stage.clean #control{display:none}
 
+/* Local iPad Album Picker Modal (iOS 7 Safari safe) */
+.album-mask{
+  position:fixed;left:0;right:0;top:0;bottom:0;
+  background:rgba(15,23,21,0.58);z-index:110;display:none;
+  padding:20px 14px;overflow-y:auto;-webkit-overflow-scrolling:touch;
+}
+.album-mask.is-open{display:block}
+.album-card{
+  max-width:480px;margin:28px auto;
+  background:#faf8f2;border:1px solid #cfc7b5;
+  -webkit-border-radius:14px;border-radius:14px;
+  -webkit-box-shadow:0 12px 32px rgba(15,23,21,0.32);
+  box-shadow:0 12px 32px rgba(15,23,21,0.32);
+  overflow:hidden;
+}
+.album-head{
+  padding:14px 16px;border-bottom:1px solid #e2dbcb;
+  background:#f3eee3;font-size:16px;font-weight:700;color:#16332d;
+}
+.album-msg{
+  padding:12px 16px;font-size:13px;line-height:1.5;color:#4f6059;
+}
+.album-msg.is-error{background:#fdf3f1;color:#9a2f27;border-bottom:1px solid #e8c0ba}
+.album-list{
+  max-height:280px;overflow-y:auto;-webkit-overflow-scrolling:touch;
+  border-top:1px solid #e6dfd0;border-bottom:1px solid #e6dfd0;
+  background:#fff;
+}
+.album-item{
+  display:block;width:100%;padding:12px 16px;
+  text-align:left;background:#fff;border:none;border-bottom:1px solid #eee8db;
+  cursor:pointer;overflow:hidden;
+}
+.album-item:last-child{border-bottom:none}
+.album-item.is-selected{background:#e6f4ec;color:#14523b}
+.album-name{
+  display:inline-block;max-width:74%;font-size:14px;font-weight:600;
+  color:#1a332d;vertical-align:middle;word-break:break-word;
+}
+.album-item.is-selected .album-name{color:#124a35}
+.album-count{
+  float:right;font-size:12px;color:#62706a;
+  font-family:"SFMono-Regular",Menlo,Consolas,monospace;
+  padding-top:2px;
+}
+.album-item.is-selected .album-count{color:#176942;font-weight:600}
+.album-actions{
+  padding:12px 16px;background:#f7f3ea;text-align:right;font-size:0;
+}
+.album-actions .btn{margin:0 0 6px 8px;padding:8px 13px;font-size:13px}
+
 /* Hidden template data containers */
 .tpl-data{display:none}
 #dl-frame,#file-input,#folder-input{position:absolute;left:-9999px;top:-9999px;width:1px;height:1px;border:0;opacity:0}
@@ -527,6 +578,20 @@ h1{
   </div>
 </div>
 
+<div id="album-picker" class="album-mask" role="dialog" aria-label="选择要上传的 iPad 相簿">
+  <div class="album-card">
+    <div id="album-picker-title" class="album-head">选择要上传的 iPad 相簿</div>
+    <div id="album-picker-msg" class="album-msg">正在读取本机相簿...</div>
+    <div id="album-picker-list" class="album-list"></div>
+    <div class="album-actions">
+      <button id="btn-album-retry" class="btn btn-subtle btn-hidden" type="button">重试</button>
+      <button id="btn-album-fallback" class="btn btn-subtle btn-hidden" type="button">改用系统照片选择</button>
+      <button id="btn-album-start" class="btn btn-upload" type="button" disabled>开始上传所选相簿</button>
+      <button id="btn-album-close" class="btn btn-subtle" type="button">关闭</button>
+    </div>
+  </div>
+</div>
+
 <script>
 // Only the local launch page owns the server. A LAN viewer never holds it open.
 (function () {
@@ -548,6 +613,8 @@ h1{
   var UPLOAD_CHUNK_BYTES_IOS7 = 1 * 1024 * 1024;
   var UPLOAD_STALL_TIMEOUT_MS = 30000;
   var UPLOAD_MAX_RETRIES = 2;
+  var LOCAL_IOS7_DAEMON = 'http://127.0.0.1:8787';
+  var isIosDevice = /iPad|iPhone|iPod/i.test(navigator.userAgent || '');
   var allFiles = [];
   var extraFolders = [];
   var shownFiles = [];
@@ -601,6 +668,22 @@ h1{
     xhr: null,
     lastError: '',
     stallTimer: null
+  };
+
+  var albumPickerState = {
+    albums: [],
+    selected: {}
+  };
+
+  var albumPushState = {
+    running: false,
+    cancelled: false,
+    queue: [],
+    index: 0,
+    pollTimer: null,
+    totalFilesDone: 0,
+    totalFilesFailed: 0,
+    lastError: ''
   };
 
   function el(id) {
@@ -851,9 +934,36 @@ h1{
     }
 
     var canWrite = meta.canWrite !== false;
+    var folderBtn = el('btn-upload-folder');
+    var dropEl = el('drop-zone');
     el('btn-upload').className = canWrite ? 'btn btn-upload' : 'btn btn-upload btn-hidden';
-    el('btn-upload-folder').className = canWrite ? 'btn btn-upload' : 'btn btn-upload btn-hidden';
-    el('drop-zone').style.display = canWrite ? 'block' : 'none';
+    if (!canWrite) {
+      folderBtn.className = 'btn btn-upload btn-hidden';
+    } else if (isIosDevice && meta.host === 'ios7') {
+      folderBtn.className = 'btn btn-upload btn-hidden';
+    } else if (isIosDevice && meta.host !== 'ios7') {
+      folderBtn.className = 'btn btn-upload';
+      folderBtn.textContent = '上传相簿';
+    } else {
+      folderBtn.className = 'btn btn-upload';
+      folderBtn.textContent = '上传文件夹';
+    }
+    dropEl.style.display = canWrite ? 'block' : 'none';
+    if (canWrite) {
+      dropEl.innerHTML = '';
+      dropEl.appendChild(document.createTextNode('当前上传目标目录：'));
+      var strongLbl = document.createElement('strong');
+      strongLbl.id = 'upload-target-label';
+      strongLbl.textContent = activeFolder ? ('/' + activeFolder) : '根目录 (/)';
+      dropEl.appendChild(strongLbl);
+      if (isIosDevice && meta.host === 'ios7') {
+        dropEl.appendChild(document.createTextNode(' · 点击「上传照片 / 视频」写入系统照片或视频 App'));
+      } else if (isIosDevice && meta.host !== 'ios7') {
+        dropEl.appendChild(document.createTextNode(' · 点击「上传照片 / 视频」或「上传相簿」批量上传至 Windows'));
+      } else {
+        dropEl.appendChild(document.createTextNode(' · 点击「上传照片 / 视频」或「上传文件夹」，也可直接将文件 / 文件夹拖拽至此处上传'));
+      }
+    }
     el('stage-del').style.display = canWrite ? 'inline-block' : 'none';
     updateUploadTargetLabel();
   }
@@ -1251,10 +1361,11 @@ h1{
     if (pct > 100) { pct = 100; }
     el('up-bar-fill').style.width = pct.toFixed(1) + '%';
 
-    el('btn-up-cancel').className = upState.running ? 'btn btn-danger' : 'btn btn-danger btn-hidden';
-    el('btn-up-close').className = upState.running ? 'btn btn-subtle btn-hidden' : 'btn btn-subtle';
-    el('btn-upload').disabled = upState.running;
-    el('btn-upload-folder').disabled = upState.running;
+    var isBusy = upState.running || albumPushState.running;
+    el('btn-up-cancel').className = isBusy ? 'btn btn-danger' : 'btn btn-danger btn-hidden';
+    el('btn-up-close').className = isBusy ? 'btn btn-subtle btn-hidden' : 'btn btn-subtle';
+    el('btn-upload').disabled = isBusy;
+    el('btn-upload-folder').disabled = isBusy;
   }
 
   function clearUploadStallTimer() {
@@ -1723,6 +1834,339 @@ h1{
     }
   }
 
+  // ===== iPad Local Album Picker & Push ("上传相簿") =====
+  function updateAlbumPushPanel(statusText, countsText, pct, isError) {
+    var panel = el('up-panel');
+    panel.className = isError ? 'dl-panel is-upload is-open is-error' : 'dl-panel is-upload is-open';
+    el('up-status').textContent = statusText;
+    el('up-counts').textContent = countsText;
+    if (pct < 0) { pct = 0; }
+    if (pct > 100) { pct = 100; }
+    el('up-bar-fill').style.width = pct.toFixed(1) + '%';
+
+    var isBusy = upState.running || albumPushState.running;
+    el('btn-up-cancel').className = isBusy ? 'btn btn-danger' : 'btn btn-danger btn-hidden';
+    el('btn-up-close').className = isBusy ? 'btn btn-subtle btn-hidden' : 'btn btn-subtle';
+    el('btn-upload').disabled = isBusy;
+    el('btn-upload-folder').disabled = isBusy;
+  }
+
+  function clearAlbumPollTimer() {
+    if (albumPushState.pollTimer) {
+      clearInterval(albumPushState.pollTimer);
+      albumPushState.pollTimer = null;
+    }
+  }
+
+  function setAlbumPickerMsg(text, isError) {
+    var msgEl = el('album-picker-msg');
+    if (!msgEl) { return; }
+    msgEl.className = isError ? 'album-msg is-error' : 'album-msg';
+    msgEl.textContent = text;
+  }
+
+  function countSelectedAlbums() {
+    var n = 0;
+    var k;
+    for (k in albumPickerState.selected) {
+      if (Object.prototype.hasOwnProperty.call(albumPickerState.selected, k) && albumPickerState.selected[k]) {
+        n++;
+      }
+    }
+    return n;
+  }
+
+  function updateAlbumStartButton() {
+    var btn = el('btn-album-start');
+    if (!btn) { return; }
+    var c = countSelectedAlbums();
+    btn.disabled = c === 0;
+    btn.textContent = c > 0 ? ('开始上传所选相簿 (' + c + ')') : '开始上传所选相簿';
+  }
+
+  function renderAlbumPickerList() {
+    var listEl = el('album-picker-list');
+    if (!listEl) { return; }
+    listEl.innerHTML = '';
+    var i;
+    for (i = 0; i < albumPickerState.albums.length; i++) {
+      (function (alb) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        var selected = !!albumPickerState.selected[alb.id];
+        btn.className = selected ? 'album-item is-selected' : 'album-item';
+
+        var nameSpan = document.createElement('span');
+        nameSpan.className = 'album-name';
+        nameSpan.textContent = (selected ? '✓ ' : '') + alb.name + (alb.isCameraRoll ? '（相机胶卷）' : '');
+
+        var countSpan = document.createElement('span');
+        countSpan.className = 'album-count';
+        countSpan.textContent = String(alb.count || 0) + ' 项';
+
+        btn.appendChild(nameSpan);
+        btn.appendChild(countSpan);
+        btn.onclick = function () {
+          if (albumPickerState.selected[alb.id]) {
+            delete albumPickerState.selected[alb.id];
+          } else {
+            albumPickerState.selected[alb.id] = true;
+          }
+          renderAlbumPickerList();
+          updateAlbumStartButton();
+        };
+        listEl.appendChild(btn);
+      }(albumPickerState.albums[i]));
+    }
+    updateAlbumStartButton();
+  }
+
+  function openAlbumPicker() {
+    if (upState.running || albumPushState.running) { return; }
+    albumPickerState.albums = [];
+    albumPickerState.selected = {};
+    el('album-picker').className = 'album-mask is-open';
+    el('album-picker-list').innerHTML = '';
+    el('btn-album-retry').className = 'btn btn-subtle btn-hidden';
+    el('btn-album-fallback').className = 'btn btn-subtle btn-hidden';
+    updateAlbumStartButton();
+    loadLocalIpadAlbums();
+  }
+
+  function closeAlbumPicker() {
+    el('album-picker').className = 'album-mask';
+  }
+
+  function loadLocalIpadAlbums() {
+    setAlbumPickerMsg('正在读取 iPad 本机相簿列表...', false);
+    el('album-picker-list').innerHTML = '';
+    el('btn-album-retry').className = 'btn btn-subtle btn-hidden';
+    el('btn-album-fallback').className = 'btn btn-subtle btn-hidden';
+    updateAlbumStartButton();
+
+    var done = false;
+    var xhr = new XMLHttpRequest();
+    var timer = setTimeout(function () {
+      if (done) { return; }
+      done = true;
+      try { xhr.abort(); } catch (e) {}
+      showDaemonUnavailable();
+    }, 4000);
+
+    function showDaemonUnavailable() {
+      setAlbumPickerMsg(
+        '未检测到 iPad 本机 Transfer 服务，请先返回桌面点击 Transfer 图标（亮绿灯）开启后再点重试。',
+        true
+      );
+      el('btn-album-retry').className = 'btn btn-subtle';
+      el('btn-album-fallback').className = 'btn btn-subtle';
+    }
+
+    xhr.open('GET', LOCAL_IOS7_DAEMON + '/api/local-albums?t=' + (new Date().getTime()), true);
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4 || done) { return; }
+      done = true;
+      clearTimeout(timer);
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          var data = JSON.parse(xhr.responseText || '{}');
+          if (data && data.ok && data.albums && Object.prototype.toString.call(data.albums) === '[object Array]') {
+            albumPickerState.albums = data.albums;
+            albumPickerState.selected = {};
+            if (data.albums.length === 0) {
+              setAlbumPickerMsg('未找到可读取的非空相簿，请确认「隐私 → 照片」已授权或改用系统照片选择。', true);
+              el('btn-album-retry').className = 'btn btn-subtle';
+              el('btn-album-fallback').className = 'btn btn-subtle';
+            } else {
+              setAlbumPickerMsg('点击下方相簿可多选，所选相簿将按原目录名逐项上传至当前共享目录。', false);
+              renderAlbumPickerList();
+            }
+            return;
+          }
+          setAlbumPickerMsg('读取本机相簿失败：' + ((data && data.error) ? String(data.error) : '返回数据无效'), true);
+          el('btn-album-retry').className = 'btn btn-subtle';
+          el('btn-album-fallback').className = 'btn btn-subtle';
+        } catch (e) {
+          showDaemonUnavailable();
+        }
+      } else {
+        showDaemonUnavailable();
+      }
+    };
+    xhr.onerror = function () {
+      if (done) { return; }
+      done = true;
+      clearTimeout(timer);
+      showDaemonUnavailable();
+    };
+    try {
+      xhr.send();
+    } catch (e) {
+      if (!done) {
+        done = true;
+        clearTimeout(timer);
+        showDaemonUnavailable();
+      }
+    }
+  }
+
+  function finishAlbumPushQueue() {
+    clearAlbumPollTimer();
+    albumPushState.running = false;
+    var totalAlbums = albumPushState.queue.length;
+    var countsText = '已完成相簿 ' + Math.min(albumPushState.index, totalAlbums) + ' / ' + totalAlbums +
+      ' · 成功文件 ' + albumPushState.totalFilesDone + ' · 失败 ' + albumPushState.totalFilesFailed;
+    if (albumPushState.cancelled) {
+      updateAlbumPushPanel('已取消相簿上传', countsText, (albumPushState.index / (totalAlbums || 1)) * 100, true);
+    } else if (albumPushState.totalFilesFailed > 0 || albumPushState.lastError) {
+      var errTail = albumPushState.lastError ? (' · ' + albumPushState.lastError) : '';
+      updateAlbumPushPanel('相簿上传结束（有失败项）' + errTail, countsText, 100, true);
+    } else {
+      updateAlbumPushPanel('全部 ' + totalAlbums + ' 个相簿已上传至共享目录', countsText, 100, false);
+    }
+    fetchFileList(false);
+  }
+
+  function pollLocalAlbumPush() {
+    if (!albumPushState.running) {
+      clearAlbumPollTimer();
+      return;
+    }
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', LOCAL_IOS7_DAEMON + '/api/push-status?t=' + (new Date().getTime()), true);
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4 || !albumPushState.running) { return; }
+      if (xhr.status < 200 || xhr.status >= 300) { return; }
+      try {
+        var st = JSON.parse(xhr.responseText || '{}');
+        if (!st || !st.ok) { return; }
+        var totalAlbums = albumPushState.queue.length;
+        var curAlbum = albumPushState.queue[albumPushState.index];
+        var albumLabel = st.albumName || (curAlbum ? curAlbum.name : '');
+        var albTotal = Number(st.total) || 0;
+        var albDone = Number(st.done) || 0;
+        var albFailed = Number(st.failed) || 0;
+        var curBytes = Number(st.currentBytesSent) || 0;
+        var curTotal = Number(st.currentBytesTotal) || 0;
+        var fileFrac = curTotal > 0 ? Math.min(1, curBytes / curTotal) : 0;
+        var albFrac = albTotal > 0 ? Math.min(1, (albDone + albFailed + fileFrac) / albTotal) : 0;
+        var overallPct = ((albumPushState.index + albFrac) / (totalAlbums || 1)) * 100;
+        var statusMsg = '正在上传相簿 ' + (albumPushState.index + 1) + ' / ' + totalAlbums + '「' + albumLabel + '」';
+        if (st.currentName) {
+          statusMsg += ': ' + st.currentName + ' (' + formatBytes(curBytes) + ' / ' + formatBytes(curTotal) + ')';
+        }
+        var countsMsg = '本相簿 ' + (albDone + albFailed) + ' / ' + albTotal +
+          ' · 累计成功 ' + (albumPushState.totalFilesDone + albDone) +
+          ' · 失败 ' + (albumPushState.totalFilesFailed + albFailed);
+        updateAlbumPushPanel(statusMsg, countsMsg, overallPct, false);
+
+        if (!st.running && st.finished) {
+          clearAlbumPollTimer();
+          albumPushState.totalFilesDone += albDone;
+          albumPushState.totalFilesFailed += albFailed;
+          if (st.lastError) { albumPushState.lastError = String(st.lastError); }
+          if (st.cancelled || albumPushState.cancelled) {
+            albumPushState.cancelled = true;
+            finishAlbumPushQueue();
+            return;
+          }
+          albumPushState.index++;
+          pushNextSelectedAlbum();
+        }
+      } catch (e) {}
+    };
+    try { xhr.send(); } catch (e) {}
+  }
+
+  function pushNextSelectedAlbum() {
+    clearAlbumPollTimer();
+    if (albumPushState.cancelled || !albumPushState.running) {
+      finishAlbumPushQueue();
+      return;
+    }
+    if (albumPushState.index >= albumPushState.queue.length) {
+      finishAlbumPushQueue();
+      return;
+    }
+    var album = albumPushState.queue[albumPushState.index];
+    var totalAlbums = albumPushState.queue.length;
+    var targetOrigin = window.location.protocol + '//' + window.location.host;
+    updateAlbumPushPanel(
+      '正在启动相簿 ' + (albumPushState.index + 1) + ' / ' + totalAlbums + '「' + album.name + '」...',
+      '累计成功 ' + albumPushState.totalFilesDone + ' · 失败 ' + albumPushState.totalFilesFailed,
+      (albumPushState.index / (totalAlbums || 1)) * 100,
+      false
+    );
+
+    var url = LOCAL_IOS7_DAEMON + '/api/push-album?albumUrl=' + encodeURIComponent(album.id) +
+      '&albumName=' + encodeURIComponent(album.name) +
+      '&target=' + encodeURIComponent(targetOrigin) +
+      '&baseFolder=' + encodeURIComponent(activeFolder || '');
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', url, true);
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4 || !albumPushState.running) { return; }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        albumPushState.pollTimer = setInterval(pollLocalAlbumPush, 600);
+        pollLocalAlbumPush();
+      } else {
+        var msg = 'HTTP ' + String(xhr.status || 0);
+        try {
+          var data = JSON.parse(xhr.responseText || '{}');
+          if (data && data.error) { msg += ': ' + String(data.error); }
+        } catch (e) {}
+        albumPushState.lastError = '启动相簿「' + album.name + '」失败 (' + msg + ')';
+        albumPushState.totalFilesFailed += Number(album.count) || 1;
+        albumPushState.index++;
+        pushNextSelectedAlbum();
+      }
+    };
+    xhr.onerror = function () {
+      if (!albumPushState.running) { return; }
+      albumPushState.lastError = '无法连接 iPad 本机 Transfer 服务';
+      albumPushState.totalFilesFailed += Number(album.count) || 1;
+      finishAlbumPushQueue();
+    };
+    try { xhr.send(''); } catch (e) {
+      albumPushState.lastError = '发送相簿上传请求失败';
+      finishAlbumPushQueue();
+    }
+  }
+
+  function startSelectedAlbumPush() {
+    if (upState.running || albumPushState.running) { return; }
+    var selectedQueue = [];
+    var i;
+    for (i = 0; i < albumPickerState.albums.length; i++) {
+      var alb = albumPickerState.albums[i];
+      if (albumPickerState.selected[alb.id]) {
+        selectedQueue.push(alb);
+      }
+    }
+    if (!selectedQueue.length) { return; }
+    closeAlbumPicker();
+    clearAlbumPollTimer();
+    albumPushState.running = true;
+    albumPushState.cancelled = false;
+    albumPushState.queue = selectedQueue;
+    albumPushState.index = 0;
+    albumPushState.totalFilesDone = 0;
+    albumPushState.totalFilesFailed = 0;
+    albumPushState.lastError = '';
+    pushNextSelectedAlbum();
+  }
+
+  function cancelAlbumPush() {
+    if (!albumPushState.running) { return; }
+    albumPushState.cancelled = true;
+    try {
+      var xhr = new XMLHttpRequest();
+      xhr.open('POST', LOCAL_IOS7_DAEMON + '/api/push-cancel', true);
+      xhr.send('');
+    } catch (e) {}
+    finishAlbumPushQueue();
+  }
+
   // ===== Sequential Download All ("顺序下载全部") =====
   function updateDownloadPanel(statusText, pct, isError) {
     var panel = el('dl-panel');
@@ -2094,12 +2538,16 @@ h1{
   var fileInput = el('file-input');
   var folderInput = el('folder-input');
   el('btn-upload').onclick = function () {
-    if (upState.running) { return; }
+    if (upState.running || albumPushState.running) { return; }
     try { fileInput.value = ''; } catch (e) {}
     fileInput.click();
   };
   el('btn-upload-folder').onclick = function () {
-    if (upState.running) { return; }
+    if (upState.running || albumPushState.running) { return; }
+    if (isIosDevice && meta.host !== 'ios7') {
+      openAlbumPicker();
+      return;
+    }
     try { folderInput.value = ''; } catch (e) {}
     folderInput.click();
   };
@@ -2113,9 +2561,29 @@ h1{
       startUploadFiles(folderInput.files);
     }
   };
-  el('btn-up-cancel').onclick = cancelUploadQueue;
+  el('btn-up-cancel').onclick = function () {
+    if (albumPushState.running) {
+      cancelAlbumPush();
+    } else {
+      cancelUploadQueue();
+    }
+  };
   el('btn-up-close').onclick = function () {
     el('up-panel').className = 'dl-panel is-upload';
+  };
+  el('btn-album-retry').onclick = loadLocalIpadAlbums;
+  el('btn-album-fallback').onclick = function () {
+    closeAlbumPicker();
+    try { fileInput.value = ''; } catch (e) {}
+    fileInput.click();
+  };
+  el('btn-album-start').onclick = startSelectedAlbumPush;
+  el('btn-album-close').onclick = closeAlbumPicker;
+  el('album-picker').onclick = function (e) {
+    var ev = e || window.event;
+    if (ev && ev.target === el('album-picker')) {
+      closeAlbumPicker();
+    }
   };
 
   function collectDroppedEntries(items, onDone) {
@@ -2334,8 +2802,12 @@ h1{
 
   document.onkeydown = function (e) {
     var ev = e || window.event;
-    if (el('stage').style.display !== 'block') { return; }
     var code = ev.keyCode || ev.which;
+    if (code === 27 && el('album-picker').className.indexOf('is-open') >= 0) {
+      closeAlbumPicker();
+      return;
+    }
+    if (el('stage').style.display !== 'block') { return; }
     if (code === 27) { closeStage(); }
     if (code === 37) { showStageAt(stagePos - 1); }
     if (code === 39) { showStageAt(stagePos + 1); }

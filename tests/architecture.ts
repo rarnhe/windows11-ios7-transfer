@@ -246,6 +246,26 @@ function testClassicJScriptCompilerAndSharedCodecs(): void {
       indexHtml.includes("meta.host !== 'ios7'"),
     'assets/index.html must not show HTML/Web completion popups and must trigger api/upload-done only for ios7'
   );
+  assert(
+    indexHtml.includes('上传相簿') &&
+      indexHtml.includes('id="album-picker"') &&
+      indexHtml.includes('http://127.0.0.1:8787') &&
+      indexHtml.includes('/api/local-albums') &&
+      indexHtml.includes('/api/push-album') &&
+      indexHtml.includes('/api/push-status') &&
+      indexHtml.includes('/api/push-cancel'),
+    'assets/index.html must support iPad local album picker calling loopback daemon APIs'
+  );
+  const routerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/core/router.ts'), 'utf8');
+  const nodeHttpSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/adapter/node-http.ts'), 'utf8');
+  assert(
+    routerSrc.includes("connect-src 'self' http://127.0.0.1:8787"),
+    'src/core/router.ts CSP must allow connect-src http://127.0.0.1:8787'
+  );
+  assert(
+    nodeHttpSrc.includes("connect-src 'self' http://127.0.0.1:8787"),
+    'src/adapter/node-http.ts CSP must allow connect-src http://127.0.0.1:8787'
+  );
 }
 
 function testPairingAndCore(): void {

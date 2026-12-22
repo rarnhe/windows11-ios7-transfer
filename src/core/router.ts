@@ -276,7 +276,7 @@ export function createSimpleShareRouter(opts: SimpleRouterOptions): (req: ShareR
         headers: securityHeaders({
           'Content-Type': 'text/html; charset=utf-8',
           'Content-Security-Policy':
-            "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; media-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+            "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; media-src 'self'; connect-src 'self' http://127.0.0.1:8787; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
         }),
         bodyText: method === 'HEAD' ? '' : html
       };
