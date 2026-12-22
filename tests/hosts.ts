@@ -198,6 +198,7 @@ function testIos7MediaLibraryRouting(sampleDir: string): void {
     const photosCalls: Array<{ path: string; album: string; isVideo: boolean; bytes: Buffer }> = [];
     const videosCalls: Array<{ path: string; fileName: string; album: string; bytes: Buffer }> = [];
     const albumCalls: string[] = [];
+    const notifyCalls: Array<{ title: string; message: string }> = [];
     let rejectPhotosVideo = false;
 
     const ctx = vm.createContext({
@@ -253,6 +254,10 @@ function testIos7MediaLibraryRouting(sampleDir: string): void {
       __ios7CreatePhotoAlbum: (album: string) => {
         albumCalls.push(album);
         return { ok: true, album };
+      },
+      __ios7NotifyUploadComplete: (title: string, message: string) => {
+        notifyCalls.push({ title, message });
+        return true;
       },
       __ios7HttpStart: (port: number, handler: (req: any) => any) => {
         httpHandler = handler;
@@ -406,8 +411,22 @@ function testIos7MediaLibraryRouting(sampleDir: string): void {
     assert(fs.existsSync(path.join(sampleDir, '旅行2026')));
     assert.deepEqual(albumCalls, ['旅行2026']);
 
+    // 7. POST /api/upload-done invokes native iOS 7 system notification bridge
+    const notifyRes = httpHandler!({
+      method: 'POST',
+      url: `/api/upload-done?title=${encodeURIComponent('上传完成')}&message=${encodeURIComponent('全部 3 个文件已处理')}`,
+      path: '/api/upload-done',
+      query: `title=${encodeURIComponent('上传完成')}&message=${encodeURIComponent('全部 3 个文件已处理')}`,
+      headers: {},
+      bodyText: '',
+      remoteAddress: '192.168.1.10'
+    });
+    assert.equal(notifyRes.status, 200);
+    assert.deepEqual(JSON.parse(notifyRes.bodyText), { ok: true, notified: true });
+    assert.deepEqual(notifyCalls, [{ title: '上传完成', message: '全部 3 个文件已处理' }]);
+
     ctx.TransferHost.stop();
-    console.log('iOS 7 media routing OK: inbox staging, Photos+albums, Videos.app, fallback, plain file, mkdir->album');
+    console.log('iOS 7 media routing OK: inbox staging, Photos+albums, Videos.app, fallback, plain file, mkdir->album, system notify');
   } finally {
     fs.rmSync(baseDir, { recursive: true, force: true });
   }
@@ -636,6 +655,18 @@ function testWshEs3Sandbox(sampleDir: string): void {
       remoteAddress: '192.168.1.5'
     });
     assert.equal(delResp.status, 200);
+
+    // WSH/CScript must NOT trigger system notification on /api/upload-done
+    const wshNotifyResp = wshHandler!({
+      method: 'POST',
+      url: '/api/upload-done?title=x&message=y',
+      path: '/api/upload-done',
+      query: 'title=x&message=y',
+      headers: {},
+      bodyText: '',
+      remoteAddress: '192.168.1.5'
+    });
+    assert.equal(wshNotifyResp.status, 204);
 
     // 3. WMI SAFEARRAY + no-argument .NET launcher from a different working directory
     const savedFiles = new Map<string, { content: string; bom: boolean }>();

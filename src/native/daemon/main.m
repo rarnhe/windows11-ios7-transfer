@@ -58,6 +58,41 @@ static NSString *StatePath(void) {
     return [BaseDir() stringByAppendingPathComponent:@".state"];
 }
 
+static NSString *NotifyPlistPath(void) {
+    return [BaseDir() stringByAppendingPathComponent:@".notify.plist"];
+}
+
+typedef SInt32 (*JscCFUserNotificationDisplayNoticeFn)(
+    CFTimeInterval timeout,
+    CFOptionFlags flags,
+    CFURLRef iconURL,
+    CFURLRef soundURL,
+    CFURLRef localizationURL,
+    CFStringRef alertHeader,
+    CFStringRef alertMessage,
+    CFStringRef defaultButtonTitle
+);
+
+static void ShowFallbackSystemNotice(NSString *title, NSString *message) {
+    NSString *header = (title && title.length > 0) ? [title copy] : @"上传完成";
+    NSString *body = (message && message.length > 0) ? [message copy] : @"";
+    if (body.length == 0) return;
+
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        void *sym = dlsym(RTLD_DEFAULT, "CFUserNotificationDisplayNotice");
+        if (!sym) return;
+        JscCFUserNotificationDisplayNoticeFn displayNotice = (JscCFUserNotificationDisplayNoticeFn)sym;
+        displayNotice(15.0,
+                      0,
+                      NULL,
+                      NULL,
+                      NULL,
+                      (__bridge CFStringRef)header,
+                      (__bridge CFStringRef)body,
+                      (__bridge CFStringRef)@"知道了");
+    });
+}
+
 static NSString *PidPath(void) {
     return [BaseDir() stringByAppendingPathComponent:@"daemon.pid"];
 }
@@ -1888,6 +1923,30 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
     ctx[@"__ios7CreatePhotoAlbum"] = ^NSDictionary *(JSValue *albumVal) {
         NSString *albumName = (albumVal && !albumVal.isUndefined && !albumVal.isNull) ? [albumVal toString] : @"";
         return CreatePhotoAlbumSync(albumName);
+    };
+
+    ctx[@"__ios7NotifyUploadComplete"] = ^BOOL(JSValue *titleVal, JSValue *msgVal) {
+        NSString *title = (titleVal && !titleVal.isUndefined && !titleVal.isNull) ? [titleVal toString] : @"上传完成";
+        if (title.length == 0) title = @"上传完成";
+        NSString *message = (msgVal && !msgVal.isUndefined && !msgVal.isNull) ? [msgVal toString] : @"";
+        if (message.length == 0) return NO;
+
+        AppendLog([NSString stringWithFormat:@"Upload complete notification: %@ - %@", title, message]);
+        if (IsSpringBoardTweakActive()) {
+            EnsureBaseDir();
+            NSDictionary *payload = @{
+                @"title": title,
+                @"message": message,
+                @"ts": @([[NSDate date] timeIntervalSince1970])
+            };
+            if ([payload writeToFile:NotifyPlistPath() atomically:YES]) {
+                notify_post("com.local.jsc.notify");
+                return YES;
+            }
+            AppendLog(@"Failed to write .notify.plist; falling back to CFUserNotificationDisplayNotice");
+        }
+        ShowFallbackSystemNotice(title, message);
+        return YES;
     };
 
     ctx[@"__ios7HttpStart"] = ^int(JSValue *portVal, JSValue *handlerVal) {

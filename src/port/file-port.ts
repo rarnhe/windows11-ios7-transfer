@@ -81,6 +81,7 @@ export interface CatalogPort {
   ): WriteChunkResult & { appendTargetPath?: string };
   createFolder?(relFolder: string): string;
   deleteItem?(item: SharedItem): boolean;
+  notifyUploadComplete?(title: string, message: string): boolean;
 }
 
 export interface PhotoSource {

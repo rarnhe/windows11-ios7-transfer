@@ -75,6 +75,11 @@ export function startShareSession(deps: ShareSessionDeps, opts: ShareSessionOpti
           return deps.catalog.deleteItem!(item);
         }
       : undefined,
+    notifyUploadComplete: deps.catalog.notifyUploadComplete
+      ? function (title: string, message: string) {
+          return deps.catalog.notifyUploadComplete!(title, message);
+        }
+      : undefined,
     albumTemplate: template
   });
 

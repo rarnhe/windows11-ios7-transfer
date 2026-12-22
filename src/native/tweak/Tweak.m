@@ -28,10 +28,12 @@ static const char *kNotifyStart = "com.local.jsc.start";
 static const char *kNotifyStop = "com.local.jsc.stop";
 static const char *kNotifyStateSync = "com.local.jsc.state";
 static const char *kNotifyTweakActive = "com.local.jsc.tweak";
+static const char *kNotifyUploadComplete = "com.local.jsc.notify";
 static NSString *const kLocalhostUrl = @"http://127.0.0.1:8787/";
 static NSString *const kAppBundlePath = @"/Applications/Transfer.app";
 static NSString *const kBaseDirPath = @"/var/mobile/JSCTools";
 static NSString *const kStateFilePath = @"/var/mobile/JSCTools/.state";
+static NSString *const kNotifyPlistPath = @"/var/mobile/JSCTools/.notify.plist";
 static NSString *const kDaemonPidPath = @"/var/mobile/JSCTools/daemon.pid";
 static NSString *const kDaemonBinPath = @"/usr/local/bin/jsc_daemon";
 static NSString *const kFallbackDaemonBinPath = @"/Applications/Transfer.app/daemon/jsc_daemon";
@@ -41,6 +43,7 @@ static int gStateSyncToken = NOTIFY_TOKEN_INVALID;
 static int gTweakActiveToken = NOTIFY_TOKEN_INVALID;
 static int gToggleWatchToken = NOTIFY_TOKEN_INVALID;
 static int gStateWatchToken = NOTIFY_TOKEN_INVALID;
+static int gUploadNotifyWatchToken = NOTIFY_TOKEN_INVALID;
 static BOOL gDidInitializeFromDisk = NO;
 static uint64_t gToggleGeneration = 0;
 static CFAbsoluteTime gLastToggleAt = 0;
@@ -454,6 +457,126 @@ static void hook_SBUIController_activateApplicationAnimated(id self, SEL _cmd, i
     }
 }
 
+typedef SInt32 (*TweakCFUserNotificationDisplayNoticeFn)(
+    CFTimeInterval timeout,
+    CFOptionFlags flags,
+    CFURLRef iconURL,
+    CFURLRef soundURL,
+    CFURLRef localizationURL,
+    CFStringRef alertHeader,
+    CFStringRef alertMessage,
+    CFStringRef defaultButtonTitle
+);
+
+static void ShowFallbackBannerNotice(NSString *title, NSString *message) {
+    NSString *header = (title && title.length > 0) ? [title copy] : @"上传完成";
+    NSString *body = (message && message.length > 0) ? [message copy] : @"";
+    if (body.length == 0) return;
+
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        void *sym = dlsym(RTLD_DEFAULT, "CFUserNotificationDisplayNotice");
+        if (!sym) return;
+        TweakCFUserNotificationDisplayNoticeFn displayNotice = (TweakCFUserNotificationDisplayNoticeFn)sym;
+        displayNotice(15.0,
+                      0,
+                      NULL,
+                      NULL,
+                      NULL,
+                      (__bridge CFStringRef)header,
+                      (__bridge CFStringRef)body,
+                      (__bridge CFStringRef)@"知道了");
+    });
+}
+
+static void PresentSystemUploadNotification(NSString *title, NSString *message) {
+    NSString *safeTitle = (title && title.length > 0) ? title : @"上传完成";
+    NSString *safeMsg = (message && message.length > 0) ? message : @"";
+    if (safeMsg.length == 0) return;
+
+    dlopen("/System/Library/PrivateFrameworks/BulletinBoard.framework/BulletinBoard", RTLD_LAZY);
+    Class reqClass = objc_getClass("BBBulletinRequest");
+    Class bannerClass = objc_getClass("SBBulletinBannerController");
+    Class actionClass = objc_getClass("BBAction");
+
+    if (reqClass && bannerClass) {
+        id req = [[reqClass alloc] init];
+        if (req) {
+            SEL setTitleSel = NSSelectorFromString(@"setTitle:");
+            SEL setMsgSel = NSSelectorFromString(@"setMessage:");
+            SEL setSecSel = NSSelectorFromString(@"setSectionID:");
+            SEL setDateSel = NSSelectorFromString(@"setDate:");
+            SEL setClearSel = NSSelectorFromString(@"setClearable:");
+            SEL setBidSel = NSSelectorFromString(@"setBulletinID:");
+            SEL setRidSel = NSSelectorFromString(@"setRecordID:");
+            SEL setPidSel = NSSelectorFromString(@"setPublisherBulletinID:");
+            SEL setActionSel = NSSelectorFromString(@"setDefaultAction:");
+
+            NSString *uniqueId = [NSString stringWithFormat:@"com.local.transfer.%llu.%u",
+                                  (unsigned long long)([[NSDate date] timeIntervalSince1970] * 1000.0),
+                                  (unsigned)arc4random()];
+
+            if ([req respondsToSelector:setTitleSel]) {
+                ((void (*)(id, SEL, id))[req methodForSelector:setTitleSel])(req, setTitleSel, safeTitle);
+            }
+            if ([req respondsToSelector:setMsgSel]) {
+                ((void (*)(id, SEL, id))[req methodForSelector:setMsgSel])(req, setMsgSel, safeMsg);
+            }
+            if ([req respondsToSelector:setSecSel]) {
+                ((void (*)(id, SEL, id))[req methodForSelector:setSecSel])(req, setSecSel, kTransferBundleID);
+            }
+            if ([req respondsToSelector:setDateSel]) {
+                ((void (*)(id, SEL, id))[req methodForSelector:setDateSel])(req, setDateSel, [NSDate date]);
+            }
+            if ([req respondsToSelector:setClearSel]) {
+                ((void (*)(id, SEL, BOOL))[req methodForSelector:setClearSel])(req, setClearSel, YES);
+            }
+            if ([req respondsToSelector:setBidSel]) {
+                ((void (*)(id, SEL, id))[req methodForSelector:setBidSel])(req, setBidSel, uniqueId);
+            }
+            if ([req respondsToSelector:setRidSel]) {
+                ((void (*)(id, SEL, id))[req methodForSelector:setRidSel])(req, setRidSel, uniqueId);
+            }
+            if ([req respondsToSelector:setPidSel]) {
+                ((void (*)(id, SEL, id))[req methodForSelector:setPidSel])(req, setPidSel, uniqueId);
+            }
+            SEL actionFactorySel = NSSelectorFromString(@"action");
+            if (actionClass && [actionClass respondsToSelector:actionFactorySel] && [req respondsToSelector:setActionSel]) {
+                id act = ((id (*)(id, SEL))[actionClass methodForSelector:actionFactorySel])(actionClass, actionFactorySel);
+                if (act) {
+                    ((void (*)(id, SEL, id))[req methodForSelector:setActionSel])(req, setActionSel, act);
+                }
+            }
+
+            id ctrl = nil;
+            SEL sharedIfExistsSel = NSSelectorFromString(@"sharedInstanceIfExists");
+            SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+            if ([bannerClass respondsToSelector:sharedIfExistsSel]) {
+                ctrl = ((id (*)(id, SEL))[bannerClass methodForSelector:sharedIfExistsSel])(bannerClass, sharedIfExistsSel);
+            }
+            if (!ctrl && [bannerClass respondsToSelector:sharedSel]) {
+                ctrl = ((id (*)(id, SEL))[bannerClass methodForSelector:sharedSel])(bannerClass, sharedSel);
+            }
+
+            if (ctrl) {
+                SEL addSel3 = NSSelectorFromString(@"observer:addBulletin:forFeed:");
+                SEL addSel5 = NSSelectorFromString(@"observer:addBulletin:forFeed:playLightsAndSirens:withReply:");
+                if ([ctrl respondsToSelector:addSel3]) {
+                    ((void (*)(id, SEL, id, id, unsigned long long))[ctrl methodForSelector:addSel3])(ctrl, addSel3, nil, req, 2ULL);
+                    AudioServicesPlaySystemSound(1007);
+                    return;
+                }
+                if ([ctrl respondsToSelector:addSel5]) {
+                    ((void (*)(id, SEL, id, id, unsigned long long, BOOL, id))[ctrl methodForSelector:addSel5])(ctrl, addSel5, nil, req, 2ULL, YES, nil);
+                    AudioServicesPlaySystemSound(1007);
+                    return;
+                }
+            }
+        }
+    }
+
+    ShowFallbackBannerNotice(safeTitle, safeMsg);
+}
+
 __attribute__((constructor))
 static void TransferToggleInit(void) {
     NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
@@ -479,6 +602,19 @@ static void TransferToggleInit(void) {
     notify_register_dispatch(kNotifyToggle, &gToggleWatchToken, dispatch_get_main_queue(), ^(int token) {
         (void)token;
         ReloadTransferIconFromModel();
+    });
+
+    notify_register_dispatch(kNotifyUploadComplete, &gUploadNotifyWatchToken, dispatch_get_main_queue(), ^(int token) {
+        (void)token;
+        NSDictionary *payload = [NSDictionary dictionaryWithContentsOfFile:kNotifyPlistPath];
+        unlink([kNotifyPlistPath UTF8String]);
+        if (!payload || ![payload isKindOfClass:[NSDictionary class]]) return;
+        NSString *title = payload[@"title"];
+        NSString *message = payload[@"message"];
+        if (message && [message isKindOfClass:[NSString class]] && message.length > 0) {
+            NSString *safeTitle = (title && [title isKindOfClass:[NSString class]]) ? title : @"上传完成";
+            PresentSystemUploadNotification(safeTitle, message);
+        }
     });
 
     Class iconClass = objc_getClass("SBApplicationIcon");

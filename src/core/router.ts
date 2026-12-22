@@ -30,6 +30,7 @@ export interface SimpleRouterOptions {
   ) => WriteChunkResult & { appendTargetPath?: string };
   createFolder?: (relFolder: string) => string;
   deleteItem?: (item: SharedItem) => boolean;
+  notifyUploadComplete?: (title: string, message: string) => boolean;
   albumTemplate: string;
 }
 
@@ -216,6 +217,29 @@ export function createSimpleShareRouter(opts: SimpleRouterOptions): (req: ShareR
           status: 200,
           headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
           bodyText: toJsonEs3({ ok: true, deleted: targetItem.name })
+        };
+      }
+
+      if (rawPath === '/api/upload-done') {
+        if (!opts.notifyUploadComplete) {
+          return {
+            status: 204,
+            headers: securityHeaders({}),
+            bodyText: ''
+          };
+        }
+        var notifyTitle = parseQueryParam(queryStr, 'title') || '上传完成';
+        var notifyMsg = parseQueryParam(queryStr, 'message');
+        var notified = false;
+        try {
+          notified = Boolean(opts.notifyUploadComplete(notifyTitle, notifyMsg));
+        } catch (_err) {
+          notified = false;
+        }
+        return {
+          status: 200,
+          headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
+          bodyText: toJsonEs3({ ok: true, notified: notified })
         };
       }
 

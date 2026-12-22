@@ -240,10 +240,11 @@ function testClassicJScriptCompilerAndSharedCodecs(): void {
     'assets/index.html upload queue must naturally sort files before sequential upload'
   );
   assert(
-    indexHtml.includes('id="upload-notify"') &&
-      indexHtml.includes('notifyUploadFinished') &&
-      indexHtml.includes('window.Notification'),
-    'assets/index.html must show a completion notification after upload finishes'
+    !indexHtml.includes('id="upload-notify"') &&
+      !indexHtml.includes('window.Notification') &&
+      indexHtml.includes('api/upload-done') &&
+      indexHtml.includes("meta.host !== 'ios7'"),
+    'assets/index.html must not show HTML/Web completion popups and must trigger api/upload-done only for ios7'
   );
 }
 

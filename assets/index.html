@@ -382,27 +382,6 @@ h1{
 }
 #stage.clean #stage-nav,#stage.clean #control{display:none}
 
-/* Upload completion notification modal (iOS 7 Safari compatible) */
-.notify-mask{
-  display:none;position:fixed;left:0;right:0;top:0;bottom:0;z-index:120;
-  background:rgba(16,28,24,0.48);text-align:center;padding:24px 16px;
-}
-.notify-mask.is-open{display:block}
-.notify-card{
-  display:inline-block;vertical-align:middle;width:100%;max-width:360px;
-  margin-top:16vh;padding:20px 20px 16px;text-align:left;
-  background:#fff;border:1px solid #b8dec8;
-  -webkit-border-radius:14px;border-radius:14px;
-  -webkit-box-shadow:0 16px 40px rgba(10,24,18,0.28);
-  box-shadow:0 16px 40px rgba(10,24,18,0.28);
-}
-.notify-mask.is-error .notify-card{border-color:#e8c0ba;background:#fffaf9}
-.notify-title{font-size:17px;font-weight:700;color:#164b36;margin:0 0 8px}
-.notify-mask.is-error .notify-title{color:#9a2f27}
-.notify-body{font-size:14px;line-height:1.5;color:#334842;margin:0 0 16px;word-break:break-word}
-.notify-actions{text-align:right;font-size:0}
-.notify-actions .btn{margin:0}
-
 /* Hidden template data containers */
 .tpl-data{display:none}
 #dl-frame,#file-input,#folder-input{position:absolute;left:-9999px;top:-9999px;width:1px;height:1px;border:0;opacity:0}
@@ -548,16 +527,6 @@ h1{
   </div>
 </div>
 
-<div id="upload-notify" class="notify-mask" role="alertdialog" aria-modal="true" aria-labelledby="upload-notify-title">
-  <div id="upload-notify-card" class="notify-card">
-    <div id="upload-notify-title" class="notify-title">上传完成</div>
-    <p id="upload-notify-body" class="notify-body"></p>
-    <div class="notify-actions">
-      <button id="btn-upload-notify-ok" class="btn btn-primary" type="button">知道了</button>
-    </div>
-  </div>
-</div>
-
 <script>
 // Only the local launch page owns the server. A LAN viewer never holds it open.
 (function () {
@@ -579,7 +548,6 @@ h1{
   var UPLOAD_CHUNK_BYTES_IOS7 = 1 * 1024 * 1024;
   var UPLOAD_STALL_TIMEOUT_MS = 30000;
   var UPLOAD_MAX_RETRIES = 2;
-  var basePageTitle = '';
   var allFiles = [];
   var extraFolders = [];
   var shownFiles = [];
@@ -855,14 +823,10 @@ h1{
     var currentTitle = trimStr(el('page-title').textContent || el('page-title').innerText || '');
     if (titleText) {
       el('page-title').textContent = titleText;
-      basePageTitle = titleText;
       document.title = titleText;
     } else if (!currentTitle || currentTitle === '@@TITLE@@') {
       el('page-title').textContent = '局域网共享目录';
-      basePageTitle = '局域网共享目录';
       document.title = '局域网共享目录';
-    } else if (!basePageTitle) {
-      basePageTitle = document.title || currentTitle;
     }
 
     var urlText = trimStr(meta.shareUrl);
@@ -1405,76 +1369,15 @@ h1{
     }
   }
 
-  function restorePageTitle() {
-    if (basePageTitle) {
-      document.title = basePageTitle;
-    }
-  }
-
-  function closeUploadNotify() {
-    var modal = el('upload-notify');
-    if (modal) {
-      modal.className = 'notify-mask';
-    }
-    restorePageTitle();
-  }
-
-  function requestUploadNotificationPermission() {
+  function notifyIos7UploadComplete(titleText, bodyText) {
+    if (meta.host !== 'ios7') { return; }
     try {
-      if (typeof window.Notification === 'function' && window.Notification.permission === 'default' && typeof window.Notification.requestPermission === 'function') {
-        window.Notification.requestPermission();
-      }
+      var xhr = new XMLHttpRequest();
+      var url = 'api/upload-done?title=' + encodeURIComponent(titleText || '上传完成') +
+        '&message=' + encodeURIComponent(bodyText || '');
+      xhr.open('POST', url, true);
+      xhr.send('');
     } catch (e) {}
-  }
-
-  function playUploadDoneTone(isError) {
-    try {
-      var AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (typeof AudioCtx !== 'function') { return; }
-      var ctx = new AudioCtx();
-      var now = ctx.currentTime || 0;
-      var notes = isError ? [392, 311] : [523.25, 659.25];
-      var i;
-      for (i = 0; i < notes.length; i++) {
-        var osc = ctx.createOscillator();
-        var gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.value = notes[i];
-        gain.gain.setValueAtTime(0.001, now + i * 0.14);
-        gain.gain.exponentialRampToValueAtTime(0.12, now + i * 0.14 + 0.02);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.14 + 0.22);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        if (typeof osc.start === 'function') { osc.start(now + i * 0.14); }
-        else if (typeof osc.noteOn === 'function') { osc.noteOn(now + i * 0.14); }
-        if (typeof osc.stop === 'function') { osc.stop(now + i * 0.14 + 0.24); }
-        else if (typeof osc.noteOff === 'function') { osc.noteOff(now + i * 0.14 + 0.24); }
-      }
-      setTimeout(function () {
-        try {
-          if (typeof ctx.close === 'function') { ctx.close(); }
-        } catch (e) {}
-      }, 800);
-    } catch (e) {}
-  }
-
-  function notifyUploadFinished(titleText, bodyText, isError) {
-    var modal = el('upload-notify');
-    var titleEl = el('upload-notify-title');
-    var bodyEl = el('upload-notify-body');
-    if (titleEl) { titleEl.textContent = titleText; }
-    if (bodyEl) { bodyEl.textContent = bodyText; }
-    if (modal) {
-      modal.className = isError ? 'notify-mask is-open is-error' : 'notify-mask is-open';
-    }
-    var origTitle = basePageTitle || document.title || '';
-    document.title = (isError ? '【上传异常】' : '【上传完成】') + origTitle;
-    try {
-      if (typeof window.Notification === 'function' && window.Notification.permission === 'granted') {
-        new window.Notification(titleText, { body: bodyText });
-      }
-    } catch (e) {}
-    playUploadDoneTone(isError);
   }
 
   function finishUploadQueue() {
@@ -1502,8 +1405,8 @@ h1{
       summary = '全部 ' + total + ' 个文件已写入共享目录';
       updateUploadPanel(summary, 100, false);
     }
-    if (!upState.cancelled && total > 0 && summary) {
-      notifyUploadFinished(hasError ? '上传结束（有失败项）' : '上传完成', summary, hasError);
+    if (meta.host === 'ios7' && !upState.cancelled && total > 0 && summary) {
+      notifyIos7UploadComplete(hasError ? '上传结束（有失败项）' : '上传完成', summary);
     }
     fetchFileList(false);
   }
@@ -2192,13 +2095,11 @@ h1{
   var folderInput = el('folder-input');
   el('btn-upload').onclick = function () {
     if (upState.running) { return; }
-    requestUploadNotificationPermission();
     try { fileInput.value = ''; } catch (e) {}
     fileInput.click();
   };
   el('btn-upload-folder').onclick = function () {
     if (upState.running) { return; }
-    requestUploadNotificationPermission();
     try { folderInput.value = ''; } catch (e) {}
     folderInput.click();
   };
@@ -2216,16 +2117,6 @@ h1{
   el('btn-up-close').onclick = function () {
     el('up-panel').className = 'dl-panel is-upload';
   };
-  el('btn-upload-notify-ok').onclick = closeUploadNotify;
-  el('upload-notify').onclick = function (e) {
-    var ev = e || window.event;
-    if (ev && ev.target === el('upload-notify')) {
-      closeUploadNotify();
-    }
-  };
-  if (typeof window.addEventListener === 'function') {
-    window.addEventListener('focus', restorePageTitle, false);
-  }
 
   function collectDroppedEntries(items, onDone) {
     var collected = [];
@@ -2327,7 +2218,6 @@ h1{
     heroCard.className = 'hero';
     dropZone.className = 'drop-zone';
     if (meta.canWrite === false) { return false; }
-    requestUploadNotificationPermission();
     var dt = ev.dataTransfer;
     if (dt && dt.items && dt.items.length && typeof dt.items[0].webkitGetAsEntry === 'function') {
       collectDroppedEntries(dt.items, function (entries) {
@@ -2444,12 +2334,8 @@ h1{
 
   document.onkeydown = function (e) {
     var ev = e || window.event;
-    var code = ev.keyCode || ev.which;
-    if (code === 27 && el('upload-notify').className.indexOf('is-open') >= 0) {
-      closeUploadNotify();
-      return;
-    }
     if (el('stage').style.display !== 'block') { return; }
+    var code = ev.keyCode || ev.which;
     if (code === 27) { closeStage(); }
     if (code === 37) { showStageAt(stagePos - 1); }
     if (code === 39) { showStageAt(stagePos + 1); }
