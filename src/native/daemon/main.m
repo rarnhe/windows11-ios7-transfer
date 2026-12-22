@@ -377,10 +377,8 @@ static BOOL IsSafeVideoToken(NSString *token) {
 }
 
 @interface MediaImportWorker : NSObject
-@property (nonatomic, strong) NSThread *thread;
 @property (nonatomic, strong) ALAssetsLibrary *library;
 @property (nonatomic, strong) NSMutableDictionary *albumUrlCache;
-@property (nonatomic, strong) dispatch_semaphore_t readySem;
 + (instancetype)sharedWorker;
 - (void)performAsync:(void (^)(ALAssetsLibrary *lib, NSMutableDictionary *albumCache))block;
 @end
@@ -396,47 +394,22 @@ static BOOL IsSafeVideoToken(NSString *token) {
     return instance;
 }
 
-- (instancetype)init {
-    self = [super init];
-    if (self) {
-        _readySem = dispatch_semaphore_create(0);
-        _thread = [[NSThread alloc] initWithTarget:self selector:@selector(threadMain) object:nil];
-        [_thread setName:@"com.local.jscdaemon.media"];
-        [_thread start];
-        dispatch_semaphore_wait(_readySem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
-    }
-    return self;
-}
-
-- (void)threadMain {
-    @autoreleasepool {
-        self.library = [[ALAssetsLibrary alloc] init];
-        self.albumUrlCache = [[NSMutableDictionary alloc] init];
-        NSRunLoop *rl = [NSRunLoop currentRunLoop];
-        [rl addPort:[NSPort port] forMode:NSDefaultRunLoopMode];
-        dispatch_semaphore_signal(self.readySem);
-        while (![[NSThread currentThread] isCancelled]) {
-            @autoreleasepool {
-                [rl runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:60.0]];
-            }
-        }
-    }
-}
-
-- (void)execBlock:(void (^)(ALAssetsLibrary *lib, NSMutableDictionary *albumCache))block {
-    if (!block) return;
-    if (!self.library) {
-        self.library = [[ALAssetsLibrary alloc] init];
-    }
-    if (!self.albumUrlCache) {
-        self.albumUrlCache = [[NSMutableDictionary alloc] init];
-    }
-    block(self.library, self.albumUrlCache);
-}
-
 - (void)performAsync:(void (^)(ALAssetsLibrary *lib, NSMutableDictionary *albumCache))block {
     if (!block) return;
-    [self performSelector:@selector(execBlock:) onThread:self.thread withObject:[block copy] waitUntilDone:NO];
+    void (^work)(void) = ^{
+        if (!self.library) {
+            self.library = [[ALAssetsLibrary alloc] init];
+        }
+        if (!self.albumUrlCache) {
+            self.albumUrlCache = [[NSMutableDictionary alloc] init];
+        }
+        block(self.library, self.albumUrlCache);
+    };
+    if ([NSThread isMainThread]) {
+        work();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), work);
+    }
 }
 
 @end
@@ -453,14 +426,21 @@ static dispatch_semaphore_t MediaSerialLock(void) {
 static ALAssetsGroup *FindEditableAlbumByNameSync(MediaImportWorker *worker, NSString *albumName, NSError **outError) {
     __block ALAssetsGroup *found = nil;
     __block NSError *enumErr = nil;
+    __block BOOL signaled = NO;
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    void (^signalOnce)(void) = ^{
+        if (!signaled) {
+            signaled = YES;
+            dispatch_semaphore_signal(sem);
+        }
+    };
 
     [worker performAsync:^(ALAssetsLibrary *lib, NSMutableDictionary *albumCache) {
         NSURL *cachedUrl = albumCache[albumName];
         void (^doEnumerate)(void) = ^{
             [lib enumerateGroupsWithTypes:ALAssetsGroupAlbum usingBlock:^(ALAssetsGroup *group, BOOL *stop) {
                 if (!group) {
-                    dispatch_semaphore_signal(sem);
+                    signalOnce();
                     return;
                 }
                 NSString *name = [group valueForProperty:ALAssetsGroupPropertyName];
@@ -469,11 +449,11 @@ static ALAssetsGroup *FindEditableAlbumByNameSync(MediaImportWorker *worker, NSS
                     NSURL *gUrl = [group valueForProperty:ALAssetsGroupPropertyURL];
                     if (gUrl) albumCache[albumName] = gUrl;
                     *stop = YES;
-                    dispatch_semaphore_signal(sem);
+                    signalOnce();
                 }
             } failureBlock:^(NSError *error) {
                 enumErr = error;
-                dispatch_semaphore_signal(sem);
+                signalOnce();
             }];
         };
 
@@ -483,7 +463,7 @@ static ALAssetsGroup *FindEditableAlbumByNameSync(MediaImportWorker *worker, NSS
                     NSString *name = [group valueForProperty:ALAssetsGroupPropertyName];
                     if (name && [name isEqualToString:albumName]) {
                         found = group;
-                        dispatch_semaphore_signal(sem);
+                        signalOnce();
                         return;
                     }
                 }
@@ -2072,7 +2052,13 @@ int main(int argc, char *argv[]) {
             });
         }
 
-        dispatch_main();
+        NSRunLoop *mainLoop = [NSRunLoop mainRunLoop];
+        [mainLoop addPort:[NSPort port] forMode:NSDefaultRunLoopMode];
+        while (YES) {
+            @autoreleasepool {
+                [mainLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:60.0]];
+            }
+        }
     }
     return 0;
 }

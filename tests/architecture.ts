@@ -239,6 +239,12 @@ function testClassicJScriptCompilerAndSharedCodecs(): void {
     indexHtml.includes('return compareNatural(a.sortKey, b.sortKey);'),
     'assets/index.html upload queue must naturally sort files before sequential upload'
   );
+  assert(
+    indexHtml.includes('id="upload-notify"') &&
+      indexHtml.includes('notifyUploadFinished') &&
+      indexHtml.includes('window.Notification'),
+    'assets/index.html must show a completion notification after upload finishes'
+  );
 }
 
 function testPairingAndCore(): void {
