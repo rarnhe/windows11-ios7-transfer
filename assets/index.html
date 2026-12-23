@@ -432,6 +432,25 @@ h1{
   padding:12px 16px;background:#f7f3ea;text-align:right;font-size:0;
 }
 .album-actions .btn{margin:0 0 6px 8px;padding:8px 13px;font-size:13px}
+.synced-row{
+  padding:11px 16px;border-bottom:1px solid #eee8db;
+  background:#fff;overflow:hidden;line-height:30px;
+}
+.synced-row:last-child{border-bottom:none}
+.synced-info{
+  float:left;max-width:68%;font-size:14px;font-weight:600;
+  color:#1a332d;word-break:break-word;
+}
+.synced-meta{
+  display:block;font-size:12px;font-weight:400;color:#62706a;line-height:1.4;
+}
+.synced-del{
+  float:right;padding:4px 12px;margin-top:2px;
+  font-size:12px;font-weight:600;line-height:1.4;
+  color:#a8332a;background:#fff5f4;border:1px solid #e2b2ac;
+  -webkit-border-radius:7px;border-radius:7px;cursor:pointer;
+}
+.synced-del:disabled{opacity:0.45;cursor:default}
 
 /* Hidden template data containers */
 .tpl-data{display:none}
@@ -493,6 +512,7 @@ h1{
       <button id="btn-download-all" class="btn btn-primary" type="button">顺序下载全部</button>
       <button id="btn-upload" class="btn btn-upload" type="button">上传照片 / 视频</button>
       <button id="btn-upload-folder" class="btn btn-upload" type="button">上传文件夹</button>
+      <button id="btn-synced-albums" class="btn btn-subtle btn-hidden" type="button">独立照片文件夹</button>
       <a id="btn-zip" class="btn btn-hidden" href="album.zip">下载整册 ZIP</a>
       <button id="btn-slideshow" class="btn btn-subtle btn-hidden" type="button">▶ 幻灯播放</button>
       <button id="btn-refresh" class="btn btn-subtle" type="button">刷新列表</button>
@@ -588,6 +608,18 @@ h1{
       <button id="btn-album-fallback" class="btn btn-subtle btn-hidden" type="button">改用系统照片选择</button>
       <button id="btn-album-start" class="btn btn-upload" type="button" disabled>开始上传所选相簿</button>
       <button id="btn-album-close" class="btn btn-subtle" type="button">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div id="synced-albums-modal" class="album-mask" role="dialog" aria-label="管理独立照片文件夹">
+  <div class="album-card">
+    <div class="album-head">管理独立照片文件夹</div>
+    <div id="synced-albums-msg" class="album-msg">正在读取独立照片文件夹...</div>
+    <div id="synced-albums-list" class="album-list"></div>
+    <div class="album-actions">
+      <button id="btn-synced-refresh" class="btn btn-subtle" type="button">刷新</button>
+      <button id="btn-synced-close" class="btn btn-subtle" type="button">关闭</button>
     </div>
   </div>
 </div>
@@ -690,6 +722,9 @@ h1{
     totalFilesFailed: 0,
     lastError: ''
   };
+
+  var syncedAlbums = [];
+  var syncedDeleting = false;
 
   function el(id) {
     return document.getElementById(id);
@@ -969,6 +1004,15 @@ h1{
         dropEl.appendChild(document.createTextNode(' · 点击「上传照片 / 视频」或「上传相簿」批量上传至 Windows'));
       } else {
         dropEl.appendChild(document.createTextNode(' · 点击「上传照片 / 视频」或「上传文件夹」，也可直接将文件 / 文件夹拖拽至此处上传'));
+      }
+    }
+    var syncedBtn = el('btn-synced-albums');
+    if (syncedBtn) {
+      if (meta.host === 'ios7' && canWrite) {
+        syncedBtn.className = 'btn btn-subtle';
+        syncedBtn.textContent = syncedAlbums.length ? ('独立照片文件夹 (' + syncedAlbums.length + ')') : '独立照片文件夹';
+      } else {
+        syncedBtn.className = 'btn btn-subtle btn-hidden';
       }
     }
     el('stage-del').style.display = canWrite ? 'inline-block' : 'none';
@@ -2182,6 +2226,161 @@ h1{
     finishAlbumPushQueue();
   }
 
+  // ===== iOS 7 Independent Synced Photo Folders Management =====
+  function updateSyncedAlbumsButton() {
+    var syncedBtn = el('btn-synced-albums');
+    if (!syncedBtn) { return; }
+    if (meta.host === 'ios7' && meta.canWrite !== false) {
+      syncedBtn.className = 'btn btn-subtle';
+      syncedBtn.textContent = syncedAlbums.length ? ('独立照片文件夹 (' + syncedAlbums.length + ')') : '独立照片文件夹';
+    } else {
+      syncedBtn.className = 'btn btn-subtle btn-hidden';
+    }
+  }
+
+  function setSyncedAlbumsMsg(text, isError) {
+    var msgEl = el('synced-albums-msg');
+    if (!msgEl) { return; }
+    msgEl.className = isError ? 'album-msg is-error' : 'album-msg';
+    msgEl.textContent = text;
+  }
+
+  function renderSyncedAlbumsList() {
+    var listEl = el('synced-albums-list');
+    if (!listEl) { return; }
+    listEl.innerHTML = '';
+    var i;
+    for (i = 0; i < syncedAlbums.length; i++) {
+      (function (alb) {
+        var row = document.createElement('div');
+        row.className = 'synced-row';
+
+        var info = document.createElement('div');
+        info.className = 'synced-info';
+        info.appendChild(document.createTextNode(alb.name));
+
+        var sub = document.createElement('span');
+        sub.className = 'synced-meta';
+        sub.textContent = '包含 ' + String(alb.count || 0) + ' 项同步媒体（不在相机胶卷）';
+        info.appendChild(sub);
+
+        var delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'synced-del';
+        delBtn.textContent = '删除';
+        delBtn.disabled = syncedDeleting;
+        delBtn.onclick = function () {
+          requestDeleteSyncedAlbum(alb, delBtn);
+        };
+
+        row.appendChild(info);
+        row.appendChild(delBtn);
+        listEl.appendChild(row);
+      }(syncedAlbums[i]));
+    }
+  }
+
+  function fetchSyncedAlbums(updateModal) {
+    if (meta.host !== 'ios7') { return; }
+    if (updateModal) {
+      setSyncedAlbumsMsg('正在读取 iPad 独立照片文件夹...', false);
+    }
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', 'api/synced-albums?t=' + (new Date().getTime()), true);
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4) { return; }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          var data = JSON.parse(xhr.responseText || '{}');
+          if (data && data.ok && data.albums && Object.prototype.toString.call(data.albums) === '[object Array]') {
+            syncedAlbums = data.albums;
+            updateSyncedAlbumsButton();
+            var modalOpen = el('synced-albums-modal').className.indexOf('is-open') >= 0;
+            if (updateModal || modalOpen) {
+              if (syncedAlbums.length === 0) {
+                setSyncedAlbumsMsg('当前没有可管理的独立照片文件夹（同步相簿）。', false);
+              } else {
+                setSyncedAlbumsMsg('点击右侧「删除」将彻底移除该独立照片文件夹及其中的同步媒体（不影响相机胶卷）。', false);
+              }
+              renderSyncedAlbumsList();
+            }
+            return;
+          }
+        } catch (e) {}
+      }
+      if (updateModal) {
+        setSyncedAlbumsMsg('读取独立照片文件夹失败 (' + String(xhr.status || 0) + ')', true);
+      }
+    };
+    try {
+      xhr.send();
+    } catch (e) {
+      if (updateModal) {
+        setSyncedAlbumsMsg('读取独立照片文件夹请求发送失败', true);
+      }
+    }
+  }
+
+  function openSyncedAlbumsModal() {
+    el('synced-albums-modal').className = 'album-mask is-open';
+    el('synced-albums-list').innerHTML = '';
+    fetchSyncedAlbums(true);
+  }
+
+  function closeSyncedAlbumsModal() {
+    el('synced-albums-modal').className = 'album-mask';
+  }
+
+  function requestDeleteSyncedAlbum(alb, btnEl) {
+    if (syncedDeleting || !alb) { return; }
+    var label = alb.name || alb.id || '';
+    if (!window.confirm('确定要彻底删除独立照片文件夹「' + label + '」及其中的 ' + String(alb.count || 0) + ' 项同步媒体吗？此操作不影响相机胶卷，且不可恢复。')) {
+      return;
+    }
+    syncedDeleting = true;
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = '删除中...';
+    }
+    setSyncedAlbumsMsg('正在删除独立照片文件夹「' + label + '」...', false);
+
+    var url = 'api/delete-synced-album?id=' + encodeURIComponent(alb.id || '') +
+      '&name=' + encodeURIComponent(alb.name || '');
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', url, true);
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4) { return; }
+      syncedDeleting = false;
+      if (xhr.status >= 200 && xhr.status < 300) {
+        var deletedInfo = '已删除独立照片文件夹「' + label + '」';
+        try {
+          var res = JSON.parse(xhr.responseText || '{}');
+          if (res && typeof res.deletedAssets === 'number') {
+            deletedInfo += '（清理 ' + String(res.deletedAssets) + ' 项媒体）';
+          }
+        } catch (e) {}
+        setSyncedAlbumsMsg(deletedInfo, false);
+        fetchSyncedAlbums(false);
+        fetchFileList(false);
+      } else {
+        var errMsg = 'HTTP ' + String(xhr.status || 0);
+        try {
+          var errData = JSON.parse(xhr.responseText || '{}');
+          if (errData && errData.error) { errMsg += ': ' + String(errData.error); }
+        } catch (e) {}
+        setSyncedAlbumsMsg('删除失败（' + errMsg + '）', true);
+        renderSyncedAlbumsList();
+      }
+    };
+    try {
+      xhr.send('');
+    } catch (e) {
+      syncedDeleting = false;
+      setSyncedAlbumsMsg('删除请求发送失败', true);
+      renderSyncedAlbumsList();
+    }
+  }
+
   // ===== Sequential Download All ("顺序下载全部") =====
   function updateDownloadPanel(statusText, pct, isError) {
     var panel = el('dl-panel');
@@ -2416,6 +2615,9 @@ h1{
             rebuildFolderSelect();
             updateKindTabCounts();
             applyFilter();
+            if (meta.host === 'ios7') {
+              fetchSyncedAlbums(false);
+            }
           }
         } catch (e) {}
       }
@@ -2598,6 +2800,17 @@ h1{
     var ev = e || window.event;
     if (ev && ev.target === el('album-picker')) {
       closeAlbumPicker();
+    }
+  };
+  el('btn-synced-albums').onclick = openSyncedAlbumsModal;
+  el('btn-synced-refresh').onclick = function () {
+    fetchSyncedAlbums(true);
+  };
+  el('btn-synced-close').onclick = closeSyncedAlbumsModal;
+  el('synced-albums-modal').onclick = function (e) {
+    var ev = e || window.event;
+    if (ev && ev.target === el('synced-albums-modal')) {
+      closeSyncedAlbumsModal();
     }
   };
 
@@ -2823,6 +3036,10 @@ h1{
       closeAlbumPicker();
       return;
     }
+    if (code === 27 && el('synced-albums-modal').className.indexOf('is-open') >= 0) {
+      closeSyncedAlbumsModal();
+      return;
+    }
     if (el('stage').style.display !== 'block') { return; }
     if (code === 27) { closeStage(); }
     if (code === 37) { showStageAt(stagePos - 1); }
@@ -2958,6 +3175,9 @@ h1{
     rebuildFolderSelect();
     updateKindTabCounts();
     applyFilter();
+    if (meta.host === 'ios7') {
+      fetchSyncedAlbums(false);
+    }
   } else {
     updateHeader();
     updateKindTabCounts();

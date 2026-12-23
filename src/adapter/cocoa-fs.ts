@@ -1,4 +1,4 @@
-import type { CatalogPort, SharedItem, WriteChunkResult } from '../port/file-port.ts';
+import type { CatalogPort, DeleteSyncedAlbumResult, SharedItem, SyncedAlbumDTO, WriteChunkResult } from '../port/file-port.ts';
 import {
   classifyMediaKind,
   computeItemId,
@@ -45,6 +45,8 @@ declare function __ios7GetBaseDir(): string;
 declare function __ios7SaveToPhotos(filePath: string, albumName: string, isVideo: boolean): NativeIos7MediaResult;
 declare function __ios7SaveToVideos(filePath: string, fileName: string, albumName: string): NativeIos7MediaResult;
 declare function __ios7CreatePhotoAlbum(albumName: string): NativeIos7MediaResult;
+declare function __ios7ListSyncedAlbums(): SyncedAlbumDTO[];
+declare function __ios7DeleteSyncedAlbum(albumId: string, albumName: string): DeleteSyncedAlbumResult;
 declare function __ios7NotifyUploadComplete(title: string, message: string): boolean;
 
 function normalizeRoot(dirPath: string): string {
@@ -294,6 +296,38 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
     return Boolean(__ios7NotifyUploadComplete(String(titleText || '上传完成'), String(message || '')));
   }
 
+  function listSyncedAlbums(): SyncedAlbumDTO[] {
+    if (typeof __ios7ListSyncedAlbums !== 'function') return [];
+    var raw = __ios7ListSyncedAlbums();
+    var out: SyncedAlbumDTO[] = [];
+    if (!raw || !raw.length) return out;
+    for (var i = 0; i < raw.length; i++) {
+      var item = raw[i];
+      if (!item || !item.name) continue;
+      out.push({
+        id: String(item.id || ''),
+        name: String(item.name || ''),
+        count: Number(item.count) || 0
+      });
+    }
+    return out;
+  }
+
+  function deleteSyncedAlbum(albumId: string, albumName: string): DeleteSyncedAlbumResult {
+    if (typeof __ios7DeleteSyncedAlbum !== 'function') {
+      return { ok: false, error: '__ios7DeleteSyncedAlbum unavailable' };
+    }
+    var res = __ios7DeleteSyncedAlbum(String(albumId || ''), String(albumName || ''));
+    if (!res) return { ok: false, error: 'Empty response from native bridge' };
+    return {
+      ok: Boolean(res.ok),
+      name: res.name ? String(res.name) : undefined,
+      deletedAssets: typeof res.deletedAssets === 'number' ? res.deletedAssets : undefined,
+      deletedFiles: typeof res.deletedFiles === 'number' ? res.deletedFiles : undefined,
+      error: res.error ? String(res.error) : undefined
+    };
+  }
+
   return {
     list: scan,
     listFolders: scanFolders,
@@ -312,6 +346,8 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
     writeFileChunk: writeChunk,
     createFolder: mkdirRel,
     deleteItem: removeItem,
+    listSyncedAlbums: listSyncedAlbums,
+    deleteSyncedAlbum: deleteSyncedAlbum,
     notifyUploadComplete: notifyComplete
   };
 }

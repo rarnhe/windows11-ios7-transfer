@@ -200,6 +200,10 @@ function testIos7MediaLibraryRouting(sampleDir: string): void {
     const albumCalls: string[] = [];
     const notifyCalls: Array<{ title: string; message: string }> = [];
     let rejectPhotosVideo = false;
+    let syncedAlbumsStore = [
+      { id: 'sync-uuid-1', name: '京都旅行', count: 3 },
+      { id: 'sync-uuid-2', name: '家庭聚会', count: 5 }
+    ];
 
     const ctx = vm.createContext({
       __ios7Log: () => {},
@@ -254,6 +258,13 @@ function testIos7MediaLibraryRouting(sampleDir: string): void {
       __ios7CreatePhotoAlbum: (album: string) => {
         albumCalls.push(album);
         return { ok: true, album };
+      },
+      __ios7ListSyncedAlbums: () => syncedAlbumsStore.slice(),
+      __ios7DeleteSyncedAlbum: (id: string, name: string) => {
+        const idx = syncedAlbumsStore.findIndex(a => (id && a.id === id) || (name && a.name === name));
+        if (idx < 0) return { ok: false, error: 'Synced photo folder not found' };
+        const [removed] = syncedAlbumsStore.splice(idx, 1);
+        return { ok: true, name: removed.name, deletedAssets: removed.count, deletedFiles: removed.count };
       },
       __ios7NotifyUploadComplete: (title: string, message: string) => {
         notifyCalls.push({ title, message });
@@ -423,8 +434,72 @@ function testIos7MediaLibraryRouting(sampleDir: string): void {
     assert.deepEqual(JSON.parse(notifyRes.bodyText), { ok: true, notified: true });
     assert.deepEqual(notifyCalls, [{ title: '上传完成', message: '全部 3 个文件已处理' }]);
 
+    // 8. Independent synced photo folders: list & delete accessible from BOTH 127.0.0.1 and LAN 192.168.1.10
+    const listLoop = httpHandler!({
+      method: 'GET',
+      url: '/api/synced-albums',
+      path: '/api/synced-albums',
+      query: '',
+      headers: {},
+      bodyText: '',
+      remoteAddress: '127.0.0.1'
+    });
+    assert.equal(listLoop.status, 200);
+    assert.equal(JSON.parse(listLoop.bodyText).albums.length, 2);
+
+    const listLan = httpHandler!({
+      method: 'GET',
+      url: '/api/synced-albums',
+      path: '/api/synced-albums',
+      query: '',
+      headers: {},
+      bodyText: '',
+      remoteAddress: '192.168.1.10'
+    });
+    assert.equal(listLan.status, 200);
+    assert.equal(JSON.parse(listLan.bodyText).albums.length, 2);
+
+    const delLoop = httpHandler!({
+      method: 'POST',
+      url: `/api/delete-synced-album?id=sync-uuid-1&name=${encodeURIComponent('京都旅行')}`,
+      path: '/api/delete-synced-album',
+      query: `id=sync-uuid-1&name=${encodeURIComponent('京都旅行')}`,
+      headers: {},
+      bodyText: '',
+      remoteAddress: '127.0.0.1'
+    });
+    assert.equal(delLoop.status, 200);
+    assert.equal(JSON.parse(delLoop.bodyText).ok, true);
+    assert.equal(JSON.parse(delLoop.bodyText).deletedAssets, 3);
+    assert.equal(syncedAlbumsStore.length, 1);
+
+    const delLan = httpHandler!({
+      method: 'POST',
+      url: `/api/delete-synced-album?id=sync-uuid-2&name=${encodeURIComponent('家庭聚会')}`,
+      path: '/api/delete-synced-album',
+      query: `id=sync-uuid-2&name=${encodeURIComponent('家庭聚会')}`,
+      headers: {},
+      bodyText: '',
+      remoteAddress: '192.168.1.10'
+    });
+    assert.equal(delLan.status, 200);
+    assert.equal(JSON.parse(delLan.bodyText).ok, true);
+    assert.equal(JSON.parse(delLan.bodyText).deletedAssets, 5);
+    assert.equal(syncedAlbumsStore.length, 0);
+
+    const delMissing = httpHandler!({
+      method: 'POST',
+      url: '/api/delete-synced-album?id=nonexistent',
+      path: '/api/delete-synced-album',
+      query: 'id=nonexistent',
+      headers: {},
+      bodyText: '',
+      remoteAddress: '192.168.1.10'
+    });
+    assert.equal(delMissing.status, 500);
+
     ctx.TransferHost.stop();
-    console.log('iOS 7 media routing OK: inbox staging, Photos+albums, Videos.app, fallback, plain file, mkdir->album, system notify');
+    console.log('iOS 7 media routing OK: inbox staging, Photos+albums, Videos.app, fallback, plain file, mkdir->album, synced album list/delete, system notify');
   } finally {
     fs.rmSync(baseDir, { recursive: true, force: true });
   }

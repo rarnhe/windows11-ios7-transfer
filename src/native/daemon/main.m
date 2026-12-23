@@ -830,6 +830,323 @@ static BOOL MoveSavedAssetToSyncedAlbumSync(NSURL *savedAssetUrl, NSString *albu
     return moved;
 }
 
+static NSArray *ListSyncedPhotoFoldersSync(void) {
+    dispatch_semaphore_t lock = MediaSerialLock();
+    dispatch_semaphore_wait(lock, DISPATCH_TIME_FOREVER);
+
+    dlopen("/System/Library/PrivateFrameworks/PhotoLibraryServices.framework/PhotoLibraryServices", RTLD_LAZY);
+    Class plClass = NSClassFromString(@"PLPhotoLibrary");
+    SEL sharedSel = NSSelectorFromString(@"sharedPhotoLibrary");
+    SEL txSel = NSSelectorFromString(@"performTransactionAndWait:");
+    SEL mocSel = NSSelectorFromString(@"managedObjectContext");
+
+    NSMutableArray *result = [[NSMutableArray alloc] init];
+    if (!plClass || ![plClass respondsToSelector:sharedSel]) {
+        dispatch_semaphore_signal(lock);
+        return result;
+    }
+
+    id pl = ((id (*)(id, SEL))[plClass methodForSelector:sharedSel])(plClass, sharedSel);
+    if (!pl || ![pl respondsToSelector:txSel] || ![pl respondsToSelector:mocSel]) {
+        dispatch_semaphore_signal(lock);
+        return result;
+    }
+
+    void (^txBlock)(void) = ^{
+        NSManagedObjectContext *moc = ((id (*)(id, SEL))[pl methodForSelector:mocSel])(pl, mocSel);
+        if (!moc || ![moc isKindOfClass:[NSManagedObjectContext class]]) {
+            return;
+        }
+
+        NSEntityDescription *albumEnt = nil;
+        for (NSString *entName in @[@"Album", @"GenericAlbum"]) {
+            NSEntityDescription *ent = [NSEntityDescription entityForName:entName inManagedObjectContext:moc];
+            if (ent && ent.attributesByName[@"kind"] && ent.attributesByName[@"title"]) {
+                albumEnt = ent;
+                break;
+            }
+        }
+        if (!albumEnt) return;
+
+        NSFetchRequest *req = [[NSFetchRequest alloc] init];
+        req.entity = albumEnt;
+        req.predicate = [NSPredicate predicateWithFormat:@"kind == %d", 1550];
+        NSError *fetchErr = nil;
+        NSArray *albums = [moc executeFetchRequest:req error:&fetchErr];
+        if (fetchErr || !albums) return;
+
+        NSDictionary *attrs = albumEnt.attributesByName;
+        NSDictionary *rels = albumEnt.relationshipsByName;
+        for (id obj in albums) {
+            if (![obj isKindOfClass:[NSManagedObject class]]) continue;
+            NSManagedObject *alb = (NSManagedObject *)obj;
+            id titleVal = [alb valueForKey:@"title"];
+            NSString *title = [titleVal isKindOfClass:[NSString class]] ? (NSString *)titleVal : @"";
+            title = [title stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (title.length == 0) continue;
+
+            NSString *albId = @"";
+            if (attrs[@"uuid"]) {
+                id uuidVal = [alb valueForKey:@"uuid"];
+                if ([uuidVal isKindOfClass:[NSString class]]) {
+                    albId = (NSString *)uuidVal;
+                }
+            }
+            if (albId.length == 0) {
+                NSURL *uri = [[alb objectID] URIRepresentation];
+                albId = uri ? (uri.absoluteString ?: @"") : @"";
+            }
+
+            long long count = 0;
+            if (rels[@"assets"]) {
+                id assetsRel = [alb valueForKey:@"assets"];
+                if ([assetsRel respondsToSelector:@selector(count)]) {
+                    count = (long long)[assetsRel count];
+                }
+            } else if (attrs[@"cachedCount"]) {
+                id cc = [alb valueForKey:@"cachedCount"];
+                if ([cc respondsToSelector:@selector(longLongValue)]) {
+                    count = [cc longLongValue];
+                }
+            }
+
+            [result addObject:@{
+                @"id": albId,
+                @"name": title,
+                @"count": @(count)
+            }];
+        }
+    };
+
+    ((void (*)(id, SEL, id))[pl methodForSelector:txSel])(pl, txSel, txBlock);
+    dispatch_semaphore_signal(lock);
+
+    [result sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        NSString *na = a[@"name"] ?: @"";
+        NSString *nb = b[@"name"] ?: @"";
+        return [na localizedStandardCompare:nb];
+    }];
+    return result;
+}
+
+static NSDictionary *DeleteSyncedPhotoFolderSync(NSString *albumId, NSString *albumName) {
+    NSString *cleanId = albumId ? [albumId stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+    NSString *cleanName = albumName ? [albumName stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+    if (cleanId.length == 0 && cleanName.length == 0) {
+        return @{@"ok": @NO, @"error": @"Missing album id or name"};
+    }
+
+    dispatch_semaphore_t lock = MediaSerialLock();
+    dispatch_semaphore_wait(lock, DISPATCH_TIME_FOREVER);
+
+    dlopen("/System/Library/PrivateFrameworks/PhotoLibraryServices.framework/PhotoLibraryServices", RTLD_LAZY);
+    Class plClass = NSClassFromString(@"PLPhotoLibrary");
+    Class albumListClass = NSClassFromString(@"PLManagedAlbumList");
+    SEL sharedSel = NSSelectorFromString(@"sharedPhotoLibrary");
+    SEL txSel = NSSelectorFromString(@"performTransactionAndWait:");
+    SEL mocSel = NSSelectorFromString(@"managedObjectContext");
+    SEL deleteImagesSel = NSSelectorFromString(@"deleteImages:");
+    SEL allAlbumsSel = NSSelectorFromString(@"allAlbumsInPhotoLibrary:");
+    SEL albumListSel = NSSelectorFromString(@"albumListInPhotoLibrary:");
+    SEL mainFileUrlSel = NSSelectorFromString(@"mainFileURL");
+    SEL pathForOrigSel = NSSelectorFromString(@"pathForOriginalFile");
+
+    if (!plClass || ![plClass respondsToSelector:sharedSel]) {
+        dispatch_semaphore_signal(lock);
+        return @{@"ok": @NO, @"error": @"PLPhotoLibrary unavailable"};
+    }
+    id pl = ((id (*)(id, SEL))[plClass methodForSelector:sharedSel])(plClass, sharedSel);
+    if (!pl || ![pl respondsToSelector:txSel] || ![pl respondsToSelector:mocSel]) {
+        dispatch_semaphore_signal(lock);
+        return @{@"ok": @NO, @"error": @"PLPhotoLibrary transaction/moc unavailable"};
+    }
+
+    __block BOOL ok = NO;
+    __block NSString *errMsg = @"";
+    __block NSString *deletedName = cleanName;
+    __block long long deletedAssets = 0;
+    __block NSMutableSet *filesToUnlink = [[NSMutableSet alloc] init];
+
+    void (^txBlock)(void) = ^{
+        NSManagedObjectContext *moc = ((id (*)(id, SEL))[pl methodForSelector:mocSel])(pl, mocSel);
+        if (!moc || ![moc isKindOfClass:[NSManagedObjectContext class]]) {
+            errMsg = @"managedObjectContext is nil";
+            return;
+        }
+
+        NSEntityDescription *albumEnt = nil;
+        for (NSString *entName in @[@"Album", @"GenericAlbum"]) {
+            NSEntityDescription *ent = [NSEntityDescription entityForName:entName inManagedObjectContext:moc];
+            if (ent && ent.attributesByName[@"kind"] && ent.attributesByName[@"title"]) {
+                albumEnt = ent;
+                break;
+            }
+        }
+        if (!albumEnt) {
+            errMsg = @"Album CoreData entity unavailable";
+            return;
+        }
+
+        NSManagedObject *targetAlbum = nil;
+        NSDictionary *albumAttrs = albumEnt.attributesByName;
+        if (cleanId.length > 0 && albumAttrs[@"uuid"]) {
+            NSFetchRequest *req = [[NSFetchRequest alloc] init];
+            req.entity = albumEnt;
+            req.fetchLimit = 1;
+            req.predicate = [NSPredicate predicateWithFormat:@"kind == %d AND uuid == %@", 1550, cleanId];
+            NSError *fetchErr = nil;
+            NSArray *found = [moc executeFetchRequest:req error:&fetchErr];
+            if (!fetchErr && found.count > 0 && [found[0] isKindOfClass:[NSManagedObject class]]) {
+                targetAlbum = (NSManagedObject *)found[0];
+            }
+        }
+        if (!targetAlbum && cleanName.length > 0) {
+            NSFetchRequest *req = [[NSFetchRequest alloc] init];
+            req.entity = albumEnt;
+            req.fetchLimit = 1;
+            req.predicate = [NSPredicate predicateWithFormat:@"kind == %d AND title == %@", 1550, cleanName];
+            NSError *fetchErr = nil;
+            NSArray *found = [moc executeFetchRequest:req error:&fetchErr];
+            if (!fetchErr && found.count > 0 && [found[0] isKindOfClass:[NSManagedObject class]]) {
+                targetAlbum = (NSManagedObject *)found[0];
+            }
+        }
+        if (!targetAlbum) {
+            errMsg = @"Synced photo folder not found";
+            return;
+        }
+
+        id tVal = [targetAlbum valueForKey:@"title"];
+        if ([tVal isKindOfClass:[NSString class]] && ((NSString *)tVal).length > 0) {
+            deletedName = (NSString *)tVal;
+        }
+
+        NSMutableArray *assetsCopy = [NSMutableArray array];
+        if (targetAlbum.entity.relationshipsByName[@"assets"]) {
+            id assetsRel = [targetAlbum valueForKey:@"assets"];
+            if ([assetsRel isKindOfClass:[NSOrderedSet class]]) {
+                [assetsCopy addObjectsFromArray:[(NSOrderedSet *)assetsRel array]];
+            } else if ([assetsRel isKindOfClass:[NSSet class]]) {
+                [assetsCopy addObjectsFromArray:[(NSSet *)assetsRel allObjects]];
+            } else if ([assetsRel isKindOfClass:[NSArray class]]) {
+                [assetsCopy addObjectsFromArray:(NSArray *)assetsRel];
+            }
+        }
+
+        NSMutableArray *syncedAssetsToDelete = [NSMutableArray array];
+        for (id obj in assetsCopy) {
+            if (![obj isKindOfClass:[NSManagedObject class]]) continue;
+            NSManagedObject *asset = (NSManagedObject *)obj;
+            NSDictionary *aAttrs = asset.entity.attributesByName;
+            // Safety guard: ONLY delete synced assets (savedAssetType == 2), never Camera Roll (3)
+            if (!aAttrs[@"savedAssetType"]) continue;
+            id savedTypeVal = [asset valueForKey:@"savedAssetType"];
+            if (![savedTypeVal respondsToSelector:@selector(intValue)] || [savedTypeVal intValue] != 2) {
+                continue;
+            }
+            [syncedAssetsToDelete addObject:asset];
+
+            NSString *filePath = nil;
+            if ([asset respondsToSelector:mainFileUrlSel]) {
+                id urlObj = ((id (*)(id, SEL))[asset methodForSelector:mainFileUrlSel])(asset, mainFileUrlSel);
+                if ([urlObj isKindOfClass:[NSURL class]]) {
+                    filePath = [(NSURL *)urlObj path];
+                }
+            }
+            if ((!filePath || filePath.length == 0) && [asset respondsToSelector:pathForOrigSel]) {
+                id pathObj = ((id (*)(id, SEL))[asset methodForSelector:pathForOrigSel])(asset, pathForOrigSel);
+                if ([pathObj isKindOfClass:[NSString class]]) {
+                    filePath = (NSString *)pathObj;
+                }
+            }
+            if ((!filePath || filePath.length == 0) && aAttrs[@"directory"] && aAttrs[@"filename"]) {
+                id dObj = [asset valueForKey:@"directory"];
+                id fObj = [asset valueForKey:@"filename"];
+                if ([dObj isKindOfClass:[NSString class]] && [fObj isKindOfClass:[NSString class]] &&
+                    ((NSString *)dObj).length > 0 && ((NSString *)fObj).length > 0) {
+                    NSString *joined = [(NSString *)dObj stringByAppendingPathComponent:(NSString *)fObj];
+                    filePath = [joined hasPrefix:@"/"] ? joined : [@"/var/mobile/Media" stringByAppendingPathComponent:joined];
+                }
+            }
+            if (filePath && ([filePath hasPrefix:@"/var/mobile/Media/DCIM/"] ||
+                             [filePath hasPrefix:@"/var/mobile/Media/PhotoData/Sync/"])) {
+                [filesToUnlink addObject:filePath];
+            }
+        }
+
+        deletedAssets = (long long)syncedAssetsToDelete.count;
+        if (syncedAssetsToDelete.count > 0) {
+            if ([pl respondsToSelector:deleteImagesSel]) {
+                ((void (*)(id, SEL, id))[pl methodForSelector:deleteImagesSel])(pl, deleteImagesSel, syncedAssetsToDelete);
+            } else {
+                for (NSManagedObject *asset in syncedAssetsToDelete) {
+                    [moc deleteObject:asset];
+                }
+            }
+        }
+
+        if (albumListClass) {
+            id listObj = nil;
+            if ([albumListClass respondsToSelector:allAlbumsSel]) {
+                listObj = ((id (*)(id, SEL, id))[albumListClass methodForSelector:allAlbumsSel])(albumListClass, allAlbumsSel, pl);
+            }
+            if (!listObj && [albumListClass respondsToSelector:albumListSel]) {
+                listObj = ((id (*)(id, SEL, id))[albumListClass methodForSelector:albumListSel])(albumListClass, albumListSel, pl);
+            }
+            if ([listObj isKindOfClass:[NSManagedObject class]]) {
+                NSManagedObject *listMo = (NSManagedObject *)listObj;
+                if (listMo.entity.relationshipsByName[@"albums"]) {
+                    NSMutableOrderedSet *listAlbums = [listMo mutableOrderedSetValueForKey:@"albums"];
+                    if (listAlbums && [listAlbums containsObject:targetAlbum]) {
+                        [listAlbums removeObject:targetAlbum];
+                    }
+                }
+            }
+        }
+
+        [moc deleteObject:targetAlbum];
+
+        NSError *saveErr = nil;
+        if ([moc save:&saveErr] && !saveErr) {
+            ok = YES;
+        } else {
+            errMsg = saveErr ? [NSString stringWithFormat:@"CoreData save error (%@:%ld): %@", saveErr.domain, (long)saveErr.code, saveErr.localizedDescription ?: @""]
+                             : @"CoreData save returned NO";
+        }
+    };
+
+    ((void (*)(id, SEL, id))[pl methodForSelector:txSel])(pl, txSel, txBlock);
+
+    long long unlinkedFiles = 0;
+    if (ok) {
+        for (NSString *p in filesToUnlink) {
+            const char *cpath = [p UTF8String];
+            if (cpath && access(cpath, F_OK) == 0) {
+                if (unlink(cpath) == 0) {
+                    unlinkedFiles++;
+                }
+            }
+        }
+    }
+
+    dispatch_semaphore_signal(lock);
+
+    if (ok) {
+        AppendLog([NSString stringWithFormat:@"Deleted synced photo folder '%@' (assets=%lld, files=%lld)",
+                   deletedName, deletedAssets, unlinkedFiles]);
+        return @{
+            @"ok": @YES,
+            @"name": deletedName ?: @"",
+            @"deletedAssets": @(deletedAssets),
+            @"deletedFiles": @(unlinkedFiles)
+        };
+    }
+
+    AppendLog([NSString stringWithFormat:@"Failed to delete synced photo folder '%@' (id='%@'): %@",
+               cleanName, cleanId, errMsg]);
+    return @{@"ok": @NO, @"error": errMsg.length > 0 ? errMsg : @"Failed to delete synced photo folder"};
+}
+
 static NSDictionary *SaveMediaToPhotosAppSync(NSString *filePath, NSString *albumName, BOOL isVideo) {
     if (!filePath || filePath.length == 0) {
         return @{@"ok": @NO, @"error": @"Missing staged file path"};
@@ -2906,6 +3223,16 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
     ctx[@"__ios7CreatePhotoAlbum"] = ^NSDictionary *(JSValue *albumVal) {
         NSString *albumName = (albumVal && !albumVal.isUndefined && !albumVal.isNull) ? [albumVal toString] : @"";
         return CreatePhotoAlbumSync(albumName);
+    };
+
+    ctx[@"__ios7ListSyncedAlbums"] = ^NSArray *{
+        return ListSyncedPhotoFoldersSync();
+    };
+
+    ctx[@"__ios7DeleteSyncedAlbum"] = ^NSDictionary *(JSValue *idVal, JSValue *nameVal) {
+        NSString *albumId = (idVal && !idVal.isUndefined && !idVal.isNull) ? [idVal toString] : @"";
+        NSString *albumName = (nameVal && !nameVal.isUndefined && !nameVal.isNull) ? [nameVal toString] : @"";
+        return DeleteSyncedPhotoFolderSync(albumId, albumName);
     };
 
     ctx[@"__ios7NotifyUploadComplete"] = ^BOOL(JSValue *titleVal, JSValue *msgVal) {

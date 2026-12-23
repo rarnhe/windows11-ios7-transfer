@@ -64,6 +64,20 @@ export interface WriteChunkResult {
   album?: string;
 }
 
+export interface SyncedAlbumDTO {
+  id: string;
+  name: string;
+  count: number;
+}
+
+export interface DeleteSyncedAlbumResult {
+  ok: boolean;
+  name?: string;
+  deletedAssets?: number;
+  deletedFiles?: number;
+  error?: string;
+}
+
 export interface CatalogPort {
   list(root?: string): SharedItem[];
   listFolders?(root?: string): string[];
@@ -81,6 +95,8 @@ export interface CatalogPort {
   ): WriteChunkResult & { appendTargetPath?: string };
   createFolder?(relFolder: string): string;
   deleteItem?(item: SharedItem): boolean;
+  listSyncedAlbums?(): SyncedAlbumDTO[];
+  deleteSyncedAlbum?(id: string, name: string): DeleteSyncedAlbumResult;
   notifyUploadComplete?(title: string, message: string): boolean;
 }
 

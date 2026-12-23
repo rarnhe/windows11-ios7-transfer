@@ -262,6 +262,13 @@ function testClassicJScriptCompilerAndSharedCodecs(): void {
       indexHtml.includes("el('btn-download-all').className = isLocalControlPage ? 'btn btn-primary btn-hidden' : 'btn btn-primary'"),
     'assets/index.html must hide download-all and upload buttons on loopback control page'
   );
+  assert(
+    indexHtml.includes('id="btn-synced-albums"') &&
+      indexHtml.includes('id="synced-albums-modal"') &&
+      indexHtml.includes('api/synced-albums') &&
+      indexHtml.includes('api/delete-synced-album'),
+    'assets/index.html must expose synced photo folder management UI'
+  );
   const routerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/core/router.ts'), 'utf8');
   const nodeHttpSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/adapter/node-http.ts'), 'utf8');
   assert(

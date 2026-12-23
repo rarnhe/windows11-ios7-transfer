@@ -1,6 +1,8 @@
 import type {
+  DeleteSyncedAlbumResult,
   HostKind,
   SharedItem,
+  SyncedAlbumDTO,
   WriteChunkResult
 } from '../port/file-port.ts';
 import type { ShareRequest, ShareResponse } from '../port/http-port.ts';
@@ -30,6 +32,8 @@ export interface SimpleRouterOptions {
   ) => WriteChunkResult & { appendTargetPath?: string };
   createFolder?: (relFolder: string) => string;
   deleteItem?: (item: SharedItem) => boolean;
+  listSyncedAlbums?: () => SyncedAlbumDTO[];
+  deleteSyncedAlbum?: (id: string, name: string) => DeleteSyncedAlbumResult;
   notifyUploadComplete?: (title: string, message: string) => boolean;
   albumTemplate: string;
 }
@@ -243,6 +247,51 @@ export function createSimpleShareRouter(opts: SimpleRouterOptions): (req: ShareR
         };
       }
 
+      if (rawPath === '/api/delete-synced-album') {
+        if (!opts.deleteSyncedAlbum) {
+          return {
+            status: 403,
+            headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
+            bodyText: '{"ok":false,"error":"Synced album delete unsupported"}'
+          };
+        }
+        var delAlbumId = parseQueryParam(queryStr, 'id');
+        var delAlbumName = parseQueryParam(queryStr, 'name');
+        if (!delAlbumId && !delAlbumName && req.bodyText) {
+          delAlbumId = parseQueryParam(req.bodyText, 'id');
+          delAlbumName = parseQueryParam(req.bodyText, 'name');
+        }
+        if (!delAlbumId && !delAlbumName) {
+          return {
+            status: 400,
+            headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
+            bodyText: '{"ok":false,"error":"Missing album id or name"}'
+          };
+        }
+        try {
+          var delRes = opts.deleteSyncedAlbum(delAlbumId, delAlbumName);
+          if (delRes && delRes.ok) {
+            refresh();
+            return {
+              status: 200,
+              headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
+              bodyText: toJsonEs3(delRes)
+            };
+          }
+          return {
+            status: 500,
+            headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
+            bodyText: toJsonEs3({ ok: false, error: (delRes && delRes.error) || 'Delete synced album failed' })
+          };
+        } catch (delErr) {
+          return {
+            status: 500,
+            headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
+            bodyText: toJsonEs3({ ok: false, error: String((delErr as Error)?.message || delErr) })
+          };
+        }
+      }
+
       return {
         status: 405,
         headers: securityHeaders({ 'Content-Type': 'text/plain; charset=utf-8' }),
@@ -305,6 +354,22 @@ export function createSimpleShareRouter(opts: SimpleRouterOptions): (req: ShareR
         status: 200,
         headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
         bodyText: method === 'HEAD' ? '' : toJsonEs3(apiPayload)
+      };
+    }
+
+    if (rawPath === '/api/synced-albums') {
+      var syncedList: SyncedAlbumDTO[] = [];
+      try {
+        if (opts.listSyncedAlbums) {
+          syncedList = opts.listSyncedAlbums() || [];
+        }
+      } catch (_listErr) {
+        syncedList = [];
+      }
+      return {
+        status: 200,
+        headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
+        bodyText: method === 'HEAD' ? '' : toJsonEs3({ ok: true, albums: syncedList })
       };
     }
 
