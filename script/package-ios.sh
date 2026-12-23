@@ -147,6 +147,11 @@ if [ ! -f "$bulletin_bundle/TransferBulletin" ]; then
   bulletin_bundle=$(find .theos/obj -maxdepth 3 -type d -name "TransferBulletin.bundle" ! -path "*.dSYM*" | sort | sed -n '1p')
 fi
 
+photos_bin=".theos/obj/TransferPhotos.dylib"
+if [ ! -f "$photos_bin" ]; then
+  photos_bin=$(find .theos/obj -maxdepth 3 -type f -name "TransferPhotos.dylib" ! -path "*.dSYM*" | sort | sed -n '1p')
+fi
+
 if [ -z "$app" ] || [ ! -f "$app/Transfer" ]; then
   echo "Error: compiled Transfer.app/Transfer binary not found" >&2
   exit 1
@@ -167,7 +172,12 @@ if [ -z "$bulletin_bundle" ] || [ ! -f "$bulletin_bundle/TransferBulletin" ]; th
   exit 1
 fi
 
-# Stage daemon + tweak + BulletinBoard plugin deployment bundle inside $work (never create subdirectories inside $project/dist!)
+if [ -z "$photos_bin" ] || [ ! -f "$photos_bin" ]; then
+  echo "Error: compiled TransferPhotos.dylib binary not found" >&2
+  exit 1
+fi
+
+# Stage daemon + tweak + assetsd photos helper + BulletinBoard plugin deployment bundle inside $work (never create subdirectories inside $project/dist!)
 daemon_stage="$work/daemon-stage"
 mkdir -p "$daemon_stage"
 
@@ -185,6 +195,13 @@ ldid -S "$daemon_stage/TransferToggle.dylib"
 
 cp "$work/tweak/TransferToggle.plist" "$daemon_stage/TransferToggle.plist"
 chmod 0644 "$daemon_stage/TransferToggle.plist"
+
+cp "$photos_bin" "$daemon_stage/TransferPhotos.dylib"
+chmod 0755 "$daemon_stage/TransferPhotos.dylib"
+ldid -S "$daemon_stage/TransferPhotos.dylib"
+
+cp "$work/photos/TransferPhotos.plist" "$daemon_stage/TransferPhotos.plist"
+chmod 0644 "$daemon_stage/TransferPhotos.plist"
 
 cp -R "$bulletin_bundle" "$daemon_stage/TransferBulletin.bundle"
 rm -rf "$daemon_stage/TransferBulletin.bundle"/*.dSYM
@@ -242,13 +259,23 @@ if [ -d "$APP_SRC" ] && [ "$APP_SRC" != "/Applications/Transfer.app" ]; then
   chmod 0755 /Applications/Transfer.app /Applications/Transfer.app/Transfer
 fi
 
-echo "[4/7] Installing SpringBoard tweak into /Library/MobileSubstrate/DynamicLibraries..."
+echo "[4/7] Installing SpringBoard & assetsd tweaks into /Library/MobileSubstrate/DynamicLibraries..."
 mkdir -p /Library/MobileSubstrate/DynamicLibraries
 cp "$DIR/TransferToggle.dylib" /Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib
 cp "$DIR/TransferToggle.plist" /Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist
-chown root:wheel /Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib /Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist 2>/dev/null || true
-chmod 0755 /Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib
-chmod 0644 /Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist
+cp "$DIR/TransferPhotos.dylib" /Library/MobileSubstrate/DynamicLibraries/TransferPhotos.dylib
+cp "$DIR/TransferPhotos.plist" /Library/MobileSubstrate/DynamicLibraries/TransferPhotos.plist
+chown root:wheel \
+  /Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib \
+  /Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist \
+  /Library/MobileSubstrate/DynamicLibraries/TransferPhotos.dylib \
+  /Library/MobileSubstrate/DynamicLibraries/TransferPhotos.plist 2>/dev/null || true
+chmod 0755 \
+  /Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib \
+  /Library/MobileSubstrate/DynamicLibraries/TransferPhotos.dylib
+chmod 0644 \
+  /Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist \
+  /Library/MobileSubstrate/DynamicLibraries/TransferPhotos.plist
 
 echo "[5/7] Installing BulletinBoard plugin into /System/Library/BulletinBoardPlugins..."
 mkdir -p /System/Library/BulletinBoardPlugins
@@ -267,15 +294,16 @@ chmod 0644 /Library/LaunchDaemons/com.local.jscdaemon.plist
 launchctl unload /Library/LaunchDaemons/com.local.jscdaemon.plist 2>/dev/null || true
 launchctl load -w /Library/LaunchDaemons/com.local.jscdaemon.plist
 
-echo "[7/7] Refreshing SpringBoard icon cache and restarting SpringBoard..."
+echo "[7/7] Refreshing icon cache and restarting assetsd / SpringBoard..."
 if command -v su >/dev/null 2>&1; then
   su mobile -c uicache 2>/dev/null || uicache 2>/dev/null || true
 else
   uicache 2>/dev/null || true
 fi
+killall assetsd 2>/dev/null || true
 killall -9 SpringBoard 2>/dev/null || true
 
-echo "Transfer.app + jsc_daemon + TransferToggle tweak + TransferBulletin plugin installed successfully."
+echo "Transfer.app + jsc_daemon + TransferToggle + TransferPhotos + TransferBulletin installed successfully."
 EOF
 chmod 0755 "$daemon_stage/install.sh"
 
@@ -289,6 +317,8 @@ cp \
   "$daemon_stage/jsc_daemon" \
   "$daemon_stage/TransferToggle.dylib" \
   "$daemon_stage/TransferToggle.plist" \
+  "$daemon_stage/TransferPhotos.dylib" \
+  "$daemon_stage/TransferPhotos.plist" \
   "$daemon_stage/com.local.jscdaemon.plist" \
   "$daemon_stage/main.js" \
   "$daemon_stage/install.sh" \
@@ -298,11 +328,13 @@ chmod 0755 \
   Payload/Transfer.app/Transfer \
   Payload/Transfer.app/daemon/jsc_daemon \
   Payload/Transfer.app/daemon/TransferToggle.dylib \
+  Payload/Transfer.app/daemon/TransferPhotos.dylib \
   Payload/Transfer.app/daemon/install.sh \
   Payload/Transfer.app/daemon/TransferBulletin.bundle \
   Payload/Transfer.app/daemon/TransferBulletin.bundle/TransferBulletin
 chmod 0644 \
   Payload/Transfer.app/daemon/TransferToggle.plist \
+  Payload/Transfer.app/daemon/TransferPhotos.plist \
   Payload/Transfer.app/daemon/TransferBulletin.bundle/Info.plist
 ldid -S Payload/Transfer.app/Transfer
 
@@ -335,6 +367,8 @@ if command -v dpkg-deb >/dev/null 2>&1; then
   cp "$daemon_stage/jsc_daemon" "$debroot/usr/local/bin/jsc_daemon"
   cp "$daemon_stage/TransferToggle.dylib" "$debroot/Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib"
   cp "$daemon_stage/TransferToggle.plist" "$debroot/Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist"
+  cp "$daemon_stage/TransferPhotos.dylib" "$debroot/Library/MobileSubstrate/DynamicLibraries/TransferPhotos.dylib"
+  cp "$daemon_stage/TransferPhotos.plist" "$debroot/Library/MobileSubstrate/DynamicLibraries/TransferPhotos.plist"
   cp -R "$daemon_stage/TransferBulletin.bundle" "$debroot/System/Library/BulletinBoardPlugins/TransferBulletin.bundle"
   cp "$daemon_stage/com.local.jscdaemon.plist" "$debroot/Library/LaunchDaemons/com.local.jscdaemon.plist"
   cp "$daemon_stage/main.js" "$debroot/var/mobile/JSCTools/main.js"
@@ -344,11 +378,13 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     "$debroot/usr/local/bin/jsc_daemon" \
     "$debroot/Applications/Transfer.app/Transfer" \
     "$debroot/Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib" \
+    "$debroot/Library/MobileSubstrate/DynamicLibraries/TransferPhotos.dylib" \
     "$debroot/System/Library/BulletinBoardPlugins/TransferBulletin.bundle" \
     "$debroot/System/Library/BulletinBoardPlugins/TransferBulletin.bundle/TransferBulletin"
   chmod 0644 \
     "$debroot/Library/LaunchDaemons/com.local.jscdaemon.plist" \
     "$debroot/Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist" \
+    "$debroot/Library/MobileSubstrate/DynamicLibraries/TransferPhotos.plist" \
     "$debroot/System/Library/BulletinBoardPlugins/TransferBulletin.bundle/Info.plist" \
     "$debroot/var/mobile/JSCTools/main.js"
 
@@ -357,7 +393,7 @@ Package: com.local.transfer
 Name: Transfer (iOS 7 LAN Read/Write Share)
 Version: 1.0.0
 Architecture: iphoneos-arm
-Description: Decoupled iOS 7 SpringBoard toggle tweak, native BulletinBoard plugin, and JavaScriptCore LAN photo/file read-write daemon
+Description: Decoupled iOS 7 SpringBoard toggle tweak, assetsd Photos synced-album helper, native BulletinBoard plugin, and JavaScriptCore LAN photo/file read-write daemon
 Maintainer: windows11-ios7-transfer
 Author: windows11-ios7-transfer
 Section: Utilities
@@ -382,21 +418,26 @@ chown root:wheel \
   /Library/LaunchDaemons/com.local.jscdaemon.plist \
   /usr/local/bin/jsc_daemon \
   /Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib \
-  /Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist 2>/dev/null || true
+  /Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist \
+  /Library/MobileSubstrate/DynamicLibraries/TransferPhotos.dylib \
+  /Library/MobileSubstrate/DynamicLibraries/TransferPhotos.plist 2>/dev/null || true
 chown -R root:wheel /Applications/Transfer.app /System/Library/BulletinBoardPlugins/TransferBulletin.bundle 2>/dev/null || true
 chmod 0644 \
   /Library/LaunchDaemons/com.local.jscdaemon.plist \
   /Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist \
+  /Library/MobileSubstrate/DynamicLibraries/TransferPhotos.plist \
   /System/Library/BulletinBoardPlugins/TransferBulletin.bundle/Info.plist
 chmod 0755 \
   /usr/local/bin/jsc_daemon \
   /Applications/Transfer.app/Transfer \
   /Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib \
+  /Library/MobileSubstrate/DynamicLibraries/TransferPhotos.dylib \
   /System/Library/BulletinBoardPlugins/TransferBulletin.bundle \
   /System/Library/BulletinBoardPlugins/TransferBulletin.bundle/TransferBulletin
 launchctl unload /Library/LaunchDaemons/com.local.jscdaemon.plist 2>/dev/null || true
 launchctl load -w /Library/LaunchDaemons/com.local.jscdaemon.plist 2>/dev/null || true
 su mobile -c uicache 2>/dev/null || uicache 2>/dev/null || true
+killall assetsd 2>/dev/null || true
 if [ -z "${CYDIA:-}" ]; then
   killall -9 SpringBoard 2>/dev/null || true
 fi

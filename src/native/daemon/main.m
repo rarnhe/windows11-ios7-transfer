@@ -389,6 +389,121 @@ static BOOL IsBulletinPluginActive(void) {
     return (st == NOTIFY_STATUS_OK && active != 0);
 }
 
+static NSString *const kPhotosReqPlistPath = @"/var/mobile/JSCTools/.photos_req.plist";
+static NSString *const kPhotosRespPlistPath = @"/var/mobile/JSCTools/.photos_resp.plist";
+
+static BOOL IsPhotosHelperActive(void) {
+    int tok = NOTIFY_TOKEN_INVALID;
+    if (notify_register_check("com.local.jsc.photos.active", &tok) != NOTIFY_STATUS_OK) {
+        return NO;
+    }
+    uint64_t active = 0;
+    uint32_t st = notify_get_state(tok, &active);
+    notify_cancel(tok);
+    return (st == NOTIFY_STATUS_OK && active != 0);
+}
+
+static dispatch_semaphore_t PhotosHelperIpcLock(void) {
+    static dispatch_semaphore_t lock = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        lock = dispatch_semaphore_create(1);
+    });
+    return lock;
+}
+
+static NSDictionary *InvokePhotosHelperSync(NSDictionary *reqPayload, NSTimeInterval timeoutSec) {
+    if (!reqPayload) return nil;
+    dispatch_semaphore_t lock = PhotosHelperIpcLock();
+    dispatch_semaphore_wait(lock, DISPATCH_TIME_FOREVER);
+
+    EnsureBaseDir();
+    unlink([kPhotosRespPlistPath UTF8String]);
+
+    NSString *reqId = [NSString stringWithFormat:@"%llu-%u",
+                       (unsigned long long)([[NSDate date] timeIntervalSince1970] * 1000.0),
+                       (unsigned)arc4random()];
+    NSMutableDictionary *mutableReq = [reqPayload mutableCopy];
+    mutableReq[@"id"] = reqId;
+
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    dispatch_queue_t waitQ = dispatch_queue_create("com.local.jsc.photos.wait", DISPATCH_QUEUE_SERIAL);
+    int respToken = NOTIFY_TOKEN_INVALID;
+    notify_register_dispatch("com.local.jsc.photos.resp", &respToken, waitQ, ^(int token) {
+        (void)token;
+        dispatch_semaphore_signal(sem);
+    });
+
+    if (![mutableReq writeToFile:kPhotosReqPlistPath atomically:YES]) {
+        if (respToken != NOTIFY_TOKEN_INVALID) notify_cancel(respToken);
+        dispatch_semaphore_signal(lock);
+        return @{@"ok": @NO, @"error": @"Failed to write .photos_req.plist"};
+    }
+    notify_post("com.local.jsc.photos.req");
+
+    NSDictionary *matchedResp = nil;
+    CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + (timeoutSec > 0 ? timeoutSec : 15.0);
+    while (CFAbsoluteTimeGetCurrent() < deadline) {
+        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC));
+        NSDictionary *candidate = [NSDictionary dictionaryWithContentsOfFile:kPhotosRespPlistPath];
+        if (candidate && [candidate isKindOfClass:[NSDictionary class]]) {
+            NSString *candId = [candidate[@"id"] isKindOfClass:[NSString class]] ? candidate[@"id"] : @"";
+            if ([candId isEqualToString:reqId]) {
+                matchedResp = candidate;
+                break;
+            }
+        }
+    }
+
+    if (respToken != NOTIFY_TOKEN_INVALID) {
+        notify_cancel(respToken);
+    }
+    unlink([kPhotosRespPlistPath UTF8String]);
+    dispatch_semaphore_signal(lock);
+
+    if (!matchedResp) {
+        return @{@"ok": @NO, @"error": @"Timed out waiting for assetsd Photos helper response"};
+    }
+    return matchedResp;
+}
+
+static NSString *DaemonUuidStringFromObject(id val) {
+    if (!val) return @"";
+    if ([val isKindOfClass:[NSString class]]) {
+        return [(NSString *)val stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    }
+    if ([val isKindOfClass:[NSData class]]) {
+        NSData *data = (NSData *)val;
+        if (data.length == 16) {
+            const unsigned char *b = (const unsigned char *)data.bytes;
+            return [NSString stringWithFormat:
+                @"%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X",
+                b[0], b[1], b[2], b[3],
+                b[4], b[5],
+                b[6], b[7],
+                b[8], b[9],
+                b[10], b[11], b[12], b[13], b[14], b[15]];
+        }
+    }
+    if ([val isKindOfClass:[NSUUID class]]) {
+        return [(NSUUID *)val UUIDString] ?: @"";
+    }
+    return @"";
+}
+
+static id DaemonUuidValueForAttribute(NSAttributeDescription *attr, NSString *uuidStr) {
+    if (!attr || !uuidStr || uuidStr.length == 0) return nil;
+    if (attr.attributeType == NSBinaryDataAttributeType) {
+        NSUUID *u = [[NSUUID alloc] initWithUUIDString:uuidStr];
+        if (!u) return nil;
+        unsigned char bytes[16];
+        [u getUUIDBytes:bytes];
+        return [NSData dataWithBytes:bytes length:16];
+    }
+    return uuidStr;
+}
+
+
 static NSString *NormalizeLocalhostUrl(NSString *rawUrl) {
     int port = 8787;
     if (rawUrl && rawUrl.length > 0) {
@@ -615,6 +730,23 @@ static BOOL MoveSavedAssetToSyncedAlbumSync(NSURL *savedAssetUrl, NSString *albu
         return NO;
     }
 
+    if (IsPhotosHelperActive()) {
+        NSDictionary *resp = InvokePhotosHelperSync(@{
+            @"op": @"move",
+            @"assetUrl": savedAssetUrl.absoluteString ?: @"",
+            @"albumName": albumName
+        }, 15.0);
+        if (resp && [resp[@"ok"] boolValue]) {
+            AppendLog([NSString stringWithFormat:@"Moved asset %@ to independent synced album '%@' via assetsd helper (savedAssetType=%@)",
+                       savedAssetUrl.absoluteString ?: @"", albumName, resp[@"savedAssetType"] ?: @"2"]);
+            return YES;
+        }
+        AppendLog([NSString stringWithFormat:@"assetsd helper failed moving asset %@ to synced album '%@': %@",
+                   savedAssetUrl.absoluteString ?: @"", albumName, resp[@"error"] ?: @"unknown error"]);
+        return NO;
+    }
+
+    AppendLog(@"assetsd Photos helper not active; attempting local PLPhotoLibrary fallback");
     dlopen("/System/Library/PrivateFrameworks/PhotoLibraryServices.framework/PhotoLibraryServices", RTLD_LAZY);
     Class plClass = NSClassFromString(@"PLPhotoLibrary");
     Class albumClass = NSClassFromString(@"PLManagedAlbum");
@@ -674,11 +806,18 @@ static BOOL MoveSavedAssetToSyncedAlbumSync(NSURL *savedAssetUrl, NSString *albu
                 NSArray *assetEntityCandidates = @[@"Asset", @"GenericAsset", @"ManagedAsset"];
                 for (NSString *entName in assetEntityCandidates) {
                     NSEntityDescription *ent = [NSEntityDescription entityForName:entName inManagedObjectContext:moc];
-                    if (!ent || !ent.attributesByName[@"uuid"]) continue;
+                    NSAttributeDescription *uuidAttr = ent ? ent.attributesByName[@"uuid"] : nil;
+                    if (!ent || !uuidAttr) continue;
+                    id queryVal = DaemonUuidValueForAttribute(uuidAttr, uuidStr);
+                    if (!queryVal) continue;
                     NSFetchRequest *req = [[NSFetchRequest alloc] init];
                     req.entity = ent;
                     req.fetchLimit = 1;
-                    req.predicate = [NSPredicate predicateWithFormat:@"uuid == %@", uuidStr];
+                    if (uuidAttr.attributeType == NSStringAttributeType) {
+                        req.predicate = [NSPredicate predicateWithFormat:@"uuid ==[c] %@", queryVal];
+                    } else {
+                        req.predicate = [NSPredicate predicateWithFormat:@"uuid == %@", queryVal];
+                    }
                     NSError *fetchErr = nil;
                     NSArray *res = [moc executeFetchRequest:req error:&fetchErr];
                     if (!fetchErr && res.count > 0 && [res[0] isKindOfClass:[NSManagedObject class]]) {
@@ -743,7 +882,10 @@ static BOOL MoveSavedAssetToSyncedAlbumSync(NSURL *savedAssetUrl, NSString *albu
                         NSDictionary *attrs = albumEnt.attributesByName;
                         if (attrs[@"kind"]) [created setValue:@(1550) forKey:@"kind"];
                         if (attrs[@"title"]) [created setValue:albumName forKey:@"title"];
-                        if (attrs[@"uuid"]) [created setValue:[[NSUUID UUID] UUIDString] forKey:@"uuid"];
+                        if (attrs[@"uuid"]) {
+                            id uVal = DaemonUuidValueForAttribute(attrs[@"uuid"], [[NSUUID UUID] UUIDString]);
+                            if (uVal) [created setValue:uVal forKey:@"uuid"];
+                        }
                         syncedAlbum = created;
                     }
                 }
@@ -754,17 +896,17 @@ static BOOL MoveSavedAssetToSyncedAlbumSync(NSURL *savedAssetUrl, NSString *albu
                 return;
             }
 
-            // Ensure album is attached to PLManagedAlbumList if applicable
+            // Ensure album is attached to BOTH root PLManagedAlbumList lists
             if (albumListClass) {
-                id listObj = nil;
-                if ([albumListClass respondsToSelector:allAlbumsSel]) {
-                    listObj = ((id (*)(id, SEL, id))[albumListClass methodForSelector:allAlbumsSel])(albumListClass, allAlbumsSel, pl);
-                }
-                if (!listObj && [albumListClass respondsToSelector:albumListSel]) {
-                    listObj = ((id (*)(id, SEL, id))[albumListClass methodForSelector:albumListSel])(albumListClass, albumListSel, pl);
-                }
-                if ([listObj isKindOfClass:[NSManagedObject class]]) {
+                NSMutableSet *visitedLists = [NSMutableSet set];
+                SEL sels[2] = { albumListSel, allAlbumsSel };
+                for (int si = 0; si < 2; si++) {
+                    if (![albumListClass respondsToSelector:sels[si]]) continue;
+                    id listObj = ((id (*)(id, SEL, id))[albumListClass methodForSelector:sels[si]])(albumListClass, sels[si], pl);
+                    if (![listObj isKindOfClass:[NSManagedObject class]]) continue;
                     NSManagedObject *listMo = (NSManagedObject *)listObj;
+                    if ([visitedLists containsObject:listMo.objectID]) continue;
+                    [visitedLists addObject:listMo.objectID];
                     if (listMo.entity.relationshipsByName[@"albums"]) {
                         NSMutableOrderedSet *listAlbums = [listMo mutableOrderedSetValueForKey:@"albums"];
                         if (listAlbums && ![listAlbums containsObject:syncedAlbum]) {
@@ -831,6 +973,15 @@ static BOOL MoveSavedAssetToSyncedAlbumSync(NSURL *savedAssetUrl, NSString *albu
 }
 
 static NSArray *ListSyncedPhotoFoldersSync(void) {
+    if (IsPhotosHelperActive()) {
+        NSDictionary *resp = InvokePhotosHelperSync(@{@"op": @"list"}, 10.0);
+        if (resp && [resp[@"ok"] boolValue] && [resp[@"albums"] isKindOfClass:[NSArray class]]) {
+            return (NSArray *)resp[@"albums"];
+        }
+        AppendLog([NSString stringWithFormat:@"assetsd helper list synced albums failed: %@", resp[@"error"] ?: @"unknown error"]);
+        return @[];
+    }
+
     dispatch_semaphore_t lock = MediaSerialLock();
     dispatch_semaphore_wait(lock, DISPATCH_TIME_FOREVER);
 
@@ -885,13 +1036,7 @@ static NSArray *ListSyncedPhotoFoldersSync(void) {
             title = [title stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
             if (title.length == 0) continue;
 
-            NSString *albId = @"";
-            if (attrs[@"uuid"]) {
-                id uuidVal = [alb valueForKey:@"uuid"];
-                if ([uuidVal isKindOfClass:[NSString class]]) {
-                    albId = (NSString *)uuidVal;
-                }
-            }
+            NSString *albId = attrs[@"uuid"] ? DaemonUuidStringFromObject([alb valueForKey:@"uuid"]) : @"";
             if (albId.length == 0) {
                 NSURL *uri = [[alb objectID] URIRepresentation];
                 albId = uri ? (uri.absoluteString ?: @"") : @"";
@@ -934,6 +1079,18 @@ static NSDictionary *DeleteSyncedPhotoFolderSync(NSString *albumId, NSString *al
     NSString *cleanName = albumName ? [albumName stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
     if (cleanId.length == 0 && cleanName.length == 0) {
         return @{@"ok": @NO, @"error": @"Missing album id or name"};
+    }
+
+    if (IsPhotosHelperActive()) {
+        NSDictionary *resp = InvokePhotosHelperSync(@{
+            @"op": @"delete",
+            @"albumId": cleanId,
+            @"albumName": cleanName
+        }, 15.0);
+        if (resp) {
+            return resp;
+        }
+        return @{@"ok": @NO, @"error": @"Empty response from assetsd Photos helper"};
     }
 
     dispatch_semaphore_t lock = MediaSerialLock();
@@ -988,16 +1145,23 @@ static NSDictionary *DeleteSyncedPhotoFolderSync(NSString *albumId, NSString *al
         }
 
         NSManagedObject *targetAlbum = nil;
-        NSDictionary *albumAttrs = albumEnt.attributesByName;
-        if (cleanId.length > 0 && albumAttrs[@"uuid"]) {
-            NSFetchRequest *req = [[NSFetchRequest alloc] init];
-            req.entity = albumEnt;
-            req.fetchLimit = 1;
-            req.predicate = [NSPredicate predicateWithFormat:@"kind == %d AND uuid == %@", 1550, cleanId];
-            NSError *fetchErr = nil;
-            NSArray *found = [moc executeFetchRequest:req error:&fetchErr];
-            if (!fetchErr && found.count > 0 && [found[0] isKindOfClass:[NSManagedObject class]]) {
-                targetAlbum = (NSManagedObject *)found[0];
+        NSAttributeDescription *uuidAttr = albumEnt.attributesByName[@"uuid"];
+        if (cleanId.length > 0 && uuidAttr) {
+            id queryVal = DaemonUuidValueForAttribute(uuidAttr, cleanId);
+            if (queryVal) {
+                NSFetchRequest *req = [[NSFetchRequest alloc] init];
+                req.entity = albumEnt;
+                req.fetchLimit = 1;
+                if (uuidAttr.attributeType == NSStringAttributeType) {
+                    req.predicate = [NSPredicate predicateWithFormat:@"kind == %d AND uuid ==[c] %@", 1550, queryVal];
+                } else {
+                    req.predicate = [NSPredicate predicateWithFormat:@"kind == %d AND uuid == %@", 1550, queryVal];
+                }
+                NSError *fetchErr = nil;
+                NSArray *found = [moc executeFetchRequest:req error:&fetchErr];
+                if (!fetchErr && found.count > 0 && [found[0] isKindOfClass:[NSManagedObject class]]) {
+                    targetAlbum = (NSManagedObject *)found[0];
+                }
             }
         }
         if (!targetAlbum && cleanName.length > 0) {

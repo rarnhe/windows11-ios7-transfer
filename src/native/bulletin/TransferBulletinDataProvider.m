@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <BulletinBoard/BBDataProvider.h>
 #include <notify.h>
 #include <dlfcn.h>
 #include <objc/runtime.h>
@@ -8,7 +9,7 @@
 #include <time.h>
 #include <unistd.h>
 
-static NSString *const kTransferBundleID = @"com.local.transfer";
+static NSString *const kTransferSectionID = @"com.local.transfer.bulletin";
 static NSString *const kNotifyPlistPath = @"/var/mobile/JSCTools/.notify.plist";
 static NSString *const kBulletinsStorePath = @"/var/mobile/JSCTools/.bulletins.plist";
 static NSString *const kDaemonLogPath = @"/var/mobile/JSCTools/daemon.log";
@@ -40,7 +41,7 @@ static void EnsureBulletinBoardLoaded(void) {
     });
 }
 
-@interface TransferBulletinDataProvider : NSObject
+@interface TransferBulletinDataProvider : NSObject <BBDataProvider>
 @property (nonatomic, strong) NSLock *recordsLock;
 @property (nonatomic, strong) NSMutableArray *records;
 @property (nonatomic, assign) int notifyWatchToken;
@@ -114,14 +115,14 @@ static void EnsureBulletinBoardLoaded(void) {
 }
 
 - (NSString *)sectionIdentifier {
-    return kTransferBundleID;
+    return kTransferSectionID;
 }
 
 - (NSString *)sectionDisplayName {
     return @"Transfer";
 }
 
-- (id)sectionIcon {
+- (BBSectionIcon *)sectionIcon {
     EnsureBulletinBoardLoaded();
     Class iconClass = objc_getClass("BBSectionIcon");
     Class variantClass = objc_getClass("BBSectionIconVariant");
@@ -147,11 +148,17 @@ static void EnsureBulletinBoardLoaded(void) {
     SEL varSel = NSSelectorFromString(@"variantWithFormat:imageData:");
     SEL addVarSel = NSSelectorFromString(@"addVariant:");
     if ([variantClass respondsToSelector:varSel] && [icon respondsToSelector:addVarSel]) {
-        id variant = ((id (*)(id, SEL, NSInteger, id))[variantClass methodForSelector:varSel])(
-            variantClass, varSel, 0, iconData);
-        if (variant) {
-            ((void (*)(id, SEL, id))[icon methodForSelector:addVarSel])(icon, addVarSel, variant);
-            return icon;
+        BOOL addedAny = NO;
+        for (NSInteger fmt = 0; fmt <= 1; fmt++) {
+            id variant = ((id (*)(id, SEL, NSInteger, id))[variantClass methodForSelector:varSel])(
+                variantClass, varSel, fmt, iconData);
+            if (variant) {
+                ((void (*)(id, SEL, id))[icon methodForSelector:addVarSel])(icon, addVarSel, variant);
+                addedAny = YES;
+            }
+        }
+        if (addedAny) {
+            return (BBSectionIcon *)icon;
         }
     }
     return nil;
@@ -161,7 +168,7 @@ static void EnsureBulletinBoardLoaded(void) {
     return @[[NSSortDescriptor sortDescriptorWithKey:@"date" ascending:NO]];
 }
 
-- (id)defaultSectionInfo {
+- (BBSectionInfo *)defaultSectionInfo {
     EnsureBulletinBoardLoaded();
     Class infoClass = objc_getClass("BBSectionInfo");
     if (!infoClass) return nil;
@@ -185,11 +192,12 @@ static void EnsureBulletinBoardLoaded(void) {
     SEL setPushSettingsSel = NSSelectorFromString(@"setPushSettings:");
     SEL setNcLimitSel = NSSelectorFromString(@"setNotificationCenterLimit:");
     SEL setAllowsSel = NSSelectorFromString(@"setAllowsNotifications:");
+    SEL setEnabledSel = NSSelectorFromString(@"setEnabled:");
     SEL setSuppressSel = NSSelectorFromString(@"setSuppressFromSettings:");
     SEL setIconSel = NSSelectorFromString(@"setIcon:");
 
     if ([info respondsToSelector:setSectionIDSel]) {
-        ((void (*)(id, SEL, id))[info methodForSelector:setSectionIDSel])(info, setSectionIDSel, kTransferBundleID);
+        ((void (*)(id, SEL, id))[info methodForSelector:setSectionIDSel])(info, setSectionIDSel, kTransferSectionID);
     }
     if ([info respondsToSelector:setDisplayNameSel]) {
         ((void (*)(id, SEL, id))[info methodForSelector:setDisplayNameSel])(info, setDisplayNameSel, @"Transfer");
@@ -215,18 +223,21 @@ static void EnsureBulletinBoardLoaded(void) {
     if ([info respondsToSelector:setAllowsSel]) {
         ((void (*)(id, SEL, BOOL))[info methodForSelector:setAllowsSel])(info, setAllowsSel, YES);
     }
+    if ([info respondsToSelector:setEnabledSel]) {
+        ((void (*)(id, SEL, BOOL))[info methodForSelector:setEnabledSel])(info, setEnabledSel, YES);
+    }
     if ([info respondsToSelector:setSuppressSel]) {
         ((void (*)(id, SEL, BOOL))[info methodForSelector:setSuppressSel])(info, setSuppressSel, NO);
     }
-    id icon = [self sectionIcon];
+    BBSectionIcon *icon = [self sectionIcon];
     if (icon && [info respondsToSelector:setIconSel]) {
         ((void (*)(id, SEL, id))[info methodForSelector:setIconSel])(info, setIconSel, icon);
     }
 
-    return info;
+    return (BBSectionInfo *)info;
 }
 
-- (id)sectionParameters {
+- (BBSectionParameters *)sectionParameters {
     EnsureBulletinBoardLoaded();
     Class paramsClass = objc_getClass("BBSectionParameters");
     if (!paramsClass) return nil;
@@ -246,7 +257,7 @@ static void EnsureBulletinBoardLoaded(void) {
     if ([params respondsToSelector:setSubSel]) {
         ((void (*)(id, SEL, BOOL))[params methodForSelector:setSubSel])(params, setSubSel, YES);
     }
-    return params;
+    return (BBSectionParameters *)params;
 }
 
 - (id)buildBulletinRequestFromRecord:(NSDictionary *)rec {
@@ -272,13 +283,14 @@ static void EnsureBulletinBoardLoaded(void) {
 
     SEL setTitleSel = NSSelectorFromString(@"setTitle:");
     SEL setMsgSel = NSSelectorFromString(@"setMessage:");
-    SEL setSecSel = NSSelectorFromString(@"setSectionID:");
+    SEL setSecIDSel = NSSelectorFromString(@"setSectionID:");
+    SEL setSecSel = NSSelectorFromString(@"setSection:");
     SEL setDateSel = NSSelectorFromString(@"setDate:");
     SEL setPubDateSel = NSSelectorFromString(@"setPublicationDate:");
     SEL setLastIntSel = NSSelectorFromString(@"setLastInterruptDate:");
+    SEL setRecencySel = NSSelectorFromString(@"setRecencyDate:");
     SEL setUnreadSel = NSSelectorFromString(@"setShowsUnreadIndicator:");
     SEL setClearSel = NSSelectorFromString(@"setClearable:");
-    SEL setBidSel = NSSelectorFromString(@"setBulletinID:");
     SEL setRidSel = NSSelectorFromString(@"setRecordID:");
     SEL setPidSel = NSSelectorFromString(@"setPublisherBulletinID:");
     SEL setActionSel = NSSelectorFromString(@"setDefaultAction:");
@@ -290,8 +302,11 @@ static void EnsureBulletinBoardLoaded(void) {
     if ([req respondsToSelector:setMsgSel]) {
         ((void (*)(id, SEL, id))[req methodForSelector:setMsgSel])(req, setMsgSel, message);
     }
+    if ([req respondsToSelector:setSecIDSel]) {
+        ((void (*)(id, SEL, id))[req methodForSelector:setSecIDSel])(req, setSecIDSel, kTransferSectionID);
+    }
     if ([req respondsToSelector:setSecSel]) {
-        ((void (*)(id, SEL, id))[req methodForSelector:setSecSel])(req, setSecSel, kTransferBundleID);
+        ((void (*)(id, SEL, id))[req methodForSelector:setSecSel])(req, setSecSel, kTransferSectionID);
     }
     if ([req respondsToSelector:setDateSel]) {
         ((void (*)(id, SEL, id))[req methodForSelector:setDateSel])(req, setDateSel, date);
@@ -302,15 +317,16 @@ static void EnsureBulletinBoardLoaded(void) {
     if ([req respondsToSelector:setLastIntSel]) {
         ((void (*)(id, SEL, id))[req methodForSelector:setLastIntSel])(req, setLastIntSel, date);
     }
+    if ([req respondsToSelector:setRecencySel]) {
+        ((void (*)(id, SEL, id))[req methodForSelector:setRecencySel])(req, setRecencySel, date);
+    }
     if ([req respondsToSelector:setUnreadSel]) {
         ((void (*)(id, SEL, BOOL))[req methodForSelector:setUnreadSel])(req, setUnreadSel, YES);
     }
     if ([req respondsToSelector:setClearSel]) {
         ((void (*)(id, SEL, BOOL))[req methodForSelector:setClearSel])(req, setClearSel, YES);
     }
-    if ([req respondsToSelector:setBidSel]) {
-        ((void (*)(id, SEL, id))[req methodForSelector:setBidSel])(req, setBidSel, bid);
-    }
+    // Intentionally do NOT call setBulletinID: so BBServer assigns its canonical bulletinID
     if ([req respondsToSelector:setRidSel]) {
         ((void (*)(id, SEL, id))[req methodForSelector:setRidSel])(req, setRidSel, bid);
     }
@@ -345,9 +361,9 @@ static void EnsureBulletinBoardLoaded(void) {
     return req;
 }
 
-- (NSSet *)bulletinsFilteredBy:(NSUInteger)by count:(NSUInteger)count lastCleared:(id)lastCleared {
+- (NSSet *)bulletinsFilteredBy:(NSUInteger)by count:(NSUInteger)count lastCleared:(NSDate *)lastCleared {
     (void)by;
-    NSDate *clearedDate = [lastCleared isKindOfClass:[NSDate class]] ? (NSDate *)lastCleared : nil;
+    NSDate *clearedDate = [lastCleared isKindOfClass:[NSDate class]] ? lastCleared : nil;
 
     [self.recordsLock lock];
     NSArray *snapshot = [self.records copy];
@@ -369,13 +385,20 @@ static void EnsureBulletinBoardLoaded(void) {
     return out;
 }
 
-- (NSSet *)bulletinsWithRequestParameters:(id)params lastCleared:(id)lastCleared {
+- (NSSet *)bulletinsFilteredBy:(NSUInteger)by enabledSectionIDs:(NSSet *)sectionIDs count:(NSUInteger)count lastCleared:(NSDate *)lastCleared {
+    (void)sectionIDs;
+    return [self bulletinsFilteredBy:by count:count lastCleared:lastCleared];
+}
+
+- (NSSet *)bulletinsWithRequestParameters:(BBBulletinRequestParameters *)params lastCleared:(id)lastCleared {
     NSUInteger maxCount = 0;
     SEL maxSel = NSSelectorFromString(@"maximumCount");
-    if (params && [params respondsToSelector:maxSel]) {
-        maxCount = ((NSUInteger (*)(id, SEL))[params methodForSelector:maxSel])(params, maxSel);
+    id paramsObj = (id)params;
+    if (paramsObj && [paramsObj respondsToSelector:maxSel]) {
+        maxCount = ((NSUInteger (*)(id, SEL))[paramsObj methodForSelector:maxSel])(paramsObj, maxSel);
     }
-    return [self bulletinsFilteredBy:0 count:maxCount lastCleared:lastCleared];
+    NSDate *clearedDate = [lastCleared isKindOfClass:[NSDate class]] ? (NSDate *)lastCleared : nil;
+    return [self bulletinsFilteredBy:0 count:maxCount lastCleared:clearedDate];
 }
 
 - (id)clearedInfoForBulletins:(NSSet *)bulletins lastClearedInfo:(id)lastClearedInfo {
@@ -419,8 +442,17 @@ static void EnsureBulletinBoardLoaded(void) {
     return [NSDate date];
 }
 
+- (id)clearedInfoForClearingAllBulletinsWithLastClearedInfo:(id)lastClearedInfo {
+    (void)lastClearedInfo;
+    [self.recordsLock lock];
+    [self.records removeAllObjects];
+    [self saveRecordsLocked];
+    [self.recordsLock unlock];
+    return [NSDate date];
+}
+
 - (void)dataProviderDidLoad {
-    BBPluginLog(@"dataProviderDidLoad");
+    BBPluginLog(@"dataProviderDidLoad (section=com.local.transfer.bulletin)");
 }
 
 - (void)handleIncomingUploadNotification {
@@ -473,6 +505,12 @@ static void EnsureBulletinBoardLoaded(void) {
     if (addDestSym) {
         ((BBDataProviderAddBulletinForDestinationsFn)addDestSym)(self, req, 15ULL);
         BBPluginLog([NSString stringWithFormat:@"Published bulletin via BBDataProviderAddBulletinForDestinations: %@ - %@", title, message]);
+        return;
+    }
+    void *privAddDestSym = dlsym(RTLD_DEFAULT, "_BBDataProviderAddBulletinForDestinations");
+    if (privAddDestSym) {
+        ((BBDataProviderAddBulletinForDestinationsFn)privAddDestSym)(self, req, 15ULL);
+        BBPluginLog([NSString stringWithFormat:@"Published bulletin via _BBDataProviderAddBulletinForDestinations: %@ - %@", title, message]);
         return;
     }
     BBPluginLog(@"BBDataProviderAddBulletin symbols unavailable");

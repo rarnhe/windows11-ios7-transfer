@@ -59,6 +59,16 @@ static void (*orig_SBIconController_iconTapped)(id, SEL, id) = NULL;
 static void (*orig_SBIconController_launchIcon)(id, SEL, id) = NULL;
 static void (*orig_SBUIController_activateApplicationAnimated)(id, SEL, id) = NULL;
 
+static id gBBServer = nil;
+static id gBBLocalStore = nil;
+static id gRegisteredDataProvider = nil;
+static BOOL gDidAttemptManualBBReg = NO;
+static id (*orig_BBServer_init)(id, SEL) = NULL;
+static void (*orig_BBServer_loadAllPlugins)(id, SEL) = NULL;
+static void (*orig_BBLocalStore_loadAll)(id, SEL) = NULL;
+static id (*orig_BBLocalStore_initWithDelegateQueue)(id, SEL, id, id) = NULL;
+static NSString *const kTransferBulletinSectionID = @"com.local.transfer.bulletin";
+
 static void TweakAppendLog(NSString *msg) {
     if (!msg) return;
     FILE *fp = fopen([kDaemonLogPath UTF8String], "a");
@@ -558,6 +568,121 @@ static void ShowFallbackBannerNotice(NSString *title, NSString *message) {
     });
 }
 
+static void EnsureBulletinDataProviderRegistered(void) {
+    if (IsBulletinPluginActive()) {
+        gDidAttemptManualBBReg = YES;
+        return;
+    }
+    if (gDidAttemptManualBBReg) {
+        return;
+    }
+    if (!gBBLocalStore && !gBBServer) {
+        return;
+    }
+    gDidAttemptManualBBReg = YES;
+
+    if (!gRegisteredDataProvider) {
+        NSString *bundlePath = @"/System/Library/BulletinBoardPlugins/TransferBulletin.bundle";
+        NSBundle *bundle = [NSBundle bundleWithPath:bundlePath];
+        if (!bundle) {
+            TweakAppendLog(@"TransferBulletin.bundle not found on disk");
+            return;
+        }
+        NSError *loadErr = nil;
+        if (![bundle isLoaded] && ![bundle loadAndReturnError:&loadErr]) {
+            TweakAppendLog([NSString stringWithFormat:@"Failed to load TransferBulletin.bundle: %@",
+                            loadErr.localizedDescription ?: @"unknown"]);
+            return;
+        }
+        Class dpClass = objc_getClass("TransferBulletinDataProvider");
+        if (!dpClass) {
+            TweakAppendLog(@"TransferBulletinDataProvider class missing after bundle load");
+            return;
+        }
+        gRegisteredDataProvider = [[dpClass alloc] init];
+        if (!gRegisteredDataProvider) {
+            TweakAppendLog(@"Failed to instantiate TransferBulletinDataProvider");
+            return;
+        }
+    }
+
+    if (gBBLocalStore) {
+        SEL addMigSel = NSSelectorFromString(@"addDataProvider:performMigration:");
+        SEL addSel = NSSelectorFromString(@"addDataProvider:");
+        if ([gBBLocalStore respondsToSelector:addMigSel]) {
+            ((void (*)(id, SEL, id, BOOL))[gBBLocalStore methodForSelector:addMigSel])(
+                gBBLocalStore, addMigSel, gRegisteredDataProvider, NO);
+            TweakAppendLog(@"Registered TransferBulletinDataProvider via BBLocalDataProviderStore (performMigration:NO)");
+            return;
+        }
+        if ([gBBLocalStore respondsToSelector:addSel]) {
+            ((void (*)(id, SEL, id))[gBBLocalStore methodForSelector:addSel])(
+                gBBLocalStore, addSel, gRegisteredDataProvider);
+            TweakAppendLog(@"Registered TransferBulletinDataProvider via BBLocalDataProviderStore (addDataProvider:)");
+            return;
+        }
+    }
+
+    if (gBBServer) {
+        SEL addSrvSel = NSSelectorFromString(@"_addDataProvider:sortSectionsNow:");
+        if ([gBBServer respondsToSelector:addSrvSel]) {
+            __unsafe_unretained dispatch_queue_t *queuePtr = (__unsafe_unretained dispatch_queue_t *)dlsym(RTLD_DEFAULT, "__BBServerQueue");
+            dispatch_queue_t bbQueue = (queuePtr && *queuePtr) ? *queuePtr : nil;
+            void (^regBlock)(void) = ^{
+                ((void (*)(id, SEL, id, BOOL))[gBBServer methodForSelector:addSrvSel])(
+                    gBBServer, addSrvSel, gRegisteredDataProvider, YES);
+                TweakAppendLog(@"Registered TransferBulletinDataProvider via BBServer (_addDataProvider:sortSectionsNow:YES)");
+            };
+            if (bbQueue) {
+                dispatch_async(bbQueue, regBlock);
+            } else {
+                regBlock();
+            }
+            return;
+        }
+    }
+
+    TweakAppendLog(@"Could not register TransferBulletinDataProvider (no suitable store/server selector)");
+}
+
+static id hook_BBServer_init(id self, SEL _cmd) {
+    id res = orig_BBServer_init ? orig_BBServer_init(self, _cmd) : self;
+    if (res) {
+        gBBServer = res;
+    }
+    return res;
+}
+
+static void hook_BBServer_loadAllPlugins(id self, SEL _cmd) {
+    gBBServer = self;
+    if (orig_BBServer_loadAllPlugins) {
+        orig_BBServer_loadAllPlugins(self, _cmd);
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        EnsureBulletinDataProviderRegistered();
+    });
+}
+
+static id hook_BBLocalStore_initWithDelegateQueue(id self, SEL _cmd, id delegate, id queue) {
+    id res = orig_BBLocalStore_initWithDelegateQueue
+        ? orig_BBLocalStore_initWithDelegateQueue(self, _cmd, delegate, queue)
+        : self;
+    if (res) {
+        gBBLocalStore = res;
+    }
+    return res;
+}
+
+static void hook_BBLocalStore_loadAll(id self, SEL _cmd) {
+    gBBLocalStore = self;
+    if (orig_BBLocalStore_loadAll) {
+        orig_BBLocalStore_loadAll(self, _cmd);
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        EnsureBulletinDataProviderRegistered();
+    });
+}
+
 static void PresentSystemUploadNotification(NSString *title, NSString *message) {
     NSString *safeTitle = (title && title.length > 0) ? title : @"上传完成";
     NSString *safeMsg = (message && message.length > 0) ? message : @"";
@@ -569,18 +694,19 @@ static void PresentSystemUploadNotification(NSString *title, NSString *message) 
     Class actionClass = objc_getClass("BBAction");
     Class soundClass = objc_getClass("BBSound");
 
-    if (reqClass && bannerClass) {
+    if (reqClass) {
         id req = [[reqClass alloc] init];
         if (req) {
             SEL setTitleSel = NSSelectorFromString(@"setTitle:");
             SEL setMsgSel = NSSelectorFromString(@"setMessage:");
-            SEL setSecSel = NSSelectorFromString(@"setSectionID:");
+            SEL setSecIDSel = NSSelectorFromString(@"setSectionID:");
+            SEL setSecSel = NSSelectorFromString(@"setSection:");
             SEL setDateSel = NSSelectorFromString(@"setDate:");
             SEL setPubDateSel = NSSelectorFromString(@"setPublicationDate:");
             SEL setLastIntSel = NSSelectorFromString(@"setLastInterruptDate:");
+            SEL setRecencySel = NSSelectorFromString(@"setRecencyDate:");
             SEL setUnreadSel = NSSelectorFromString(@"setShowsUnreadIndicator:");
             SEL setClearSel = NSSelectorFromString(@"setClearable:");
-            SEL setBidSel = NSSelectorFromString(@"setBulletinID:");
             SEL setRidSel = NSSelectorFromString(@"setRecordID:");
             SEL setPidSel = NSSelectorFromString(@"setPublisherBulletinID:");
             SEL setActionSel = NSSelectorFromString(@"setDefaultAction:");
@@ -597,8 +723,11 @@ static void PresentSystemUploadNotification(NSString *title, NSString *message) 
             if ([req respondsToSelector:setMsgSel]) {
                 ((void (*)(id, SEL, id))[req methodForSelector:setMsgSel])(req, setMsgSel, safeMsg);
             }
+            if ([req respondsToSelector:setSecIDSel]) {
+                ((void (*)(id, SEL, id))[req methodForSelector:setSecIDSel])(req, setSecIDSel, kTransferBulletinSectionID);
+            }
             if ([req respondsToSelector:setSecSel]) {
-                ((void (*)(id, SEL, id))[req methodForSelector:setSecSel])(req, setSecSel, kTransferBundleID);
+                ((void (*)(id, SEL, id))[req methodForSelector:setSecSel])(req, setSecSel, kTransferBulletinSectionID);
             }
             if ([req respondsToSelector:setDateSel]) {
                 ((void (*)(id, SEL, id))[req methodForSelector:setDateSel])(req, setDateSel, now);
@@ -609,14 +738,14 @@ static void PresentSystemUploadNotification(NSString *title, NSString *message) 
             if ([req respondsToSelector:setLastIntSel]) {
                 ((void (*)(id, SEL, id))[req methodForSelector:setLastIntSel])(req, setLastIntSel, now);
             }
+            if ([req respondsToSelector:setRecencySel]) {
+                ((void (*)(id, SEL, id))[req methodForSelector:setRecencySel])(req, setRecencySel, now);
+            }
             if ([req respondsToSelector:setUnreadSel]) {
                 ((void (*)(id, SEL, BOOL))[req methodForSelector:setUnreadSel])(req, setUnreadSel, YES);
             }
             if ([req respondsToSelector:setClearSel]) {
                 ((void (*)(id, SEL, BOOL))[req methodForSelector:setClearSel])(req, setClearSel, YES);
-            }
-            if ([req respondsToSelector:setBidSel]) {
-                ((void (*)(id, SEL, id))[req methodForSelector:setBidSel])(req, setBidSel, uniqueId);
             }
             if ([req respondsToSelector:setRidSel]) {
                 ((void (*)(id, SEL, id))[req methodForSelector:setRidSel])(req, setRidSel, uniqueId);
@@ -649,30 +778,65 @@ static void PresentSystemUploadNotification(NSString *title, NSString *message) 
                 }
             }
 
-            id ctrl = nil;
-            SEL sharedIfExistsSel = NSSelectorFromString(@"sharedInstanceIfExists");
-            SEL sharedSel = NSSelectorFromString(@"sharedInstance");
-            if ([bannerClass respondsToSelector:sharedIfExistsSel]) {
-                ctrl = ((id (*)(id, SEL))[bannerClass methodForSelector:sharedIfExistsSel])(bannerClass, sharedIfExistsSel);
-            }
-            if (!ctrl && [bannerClass respondsToSelector:sharedSel]) {
-                ctrl = ((id (*)(id, SEL))[bannerClass methodForSelector:sharedSel])(bannerClass, sharedSel);
-            }
-
-            if (ctrl) {
-                SEL addSel3 = NSSelectorFromString(@"observer:addBulletin:forFeed:");
-                SEL addSel5 = NSSelectorFromString(@"observer:addBulletin:forFeed:playLightsAndSirens:withReply:");
-                if ([ctrl respondsToSelector:addSel3]) {
-                    ((void (*)(id, SEL, id, id, unsigned long long))[ctrl methodForSelector:addSel3])(ctrl, addSel3, nil, req, 2ULL);
-                    AudioServicesPlaySystemSound(1007);
-                    TweakAppendLog(@"Delivered banner fallback via SBBulletinBannerController (forFeed:)");
+            if (gBBServer) {
+                SEL pubLS = NSSelectorFromString(@"publishBulletin:destinations:alwaysToLockScreen:");
+                SEL pubPlain = NSSelectorFromString(@"publishBulletin:destinations:");
+                __unsafe_unretained dispatch_queue_t *queuePtr = (__unsafe_unretained dispatch_queue_t *)dlsym(RTLD_DEFAULT, "__BBServerQueue");
+                dispatch_queue_t bbQueue = (queuePtr && *queuePtr) ? *queuePtr : nil;
+                if ([gBBServer respondsToSelector:pubLS]) {
+                    void (^pubBlock)(void) = ^{
+                        ((void (*)(id, SEL, id, unsigned long long, BOOL))[gBBServer methodForSelector:pubLS])(
+                            gBBServer, pubLS, req, 15ULL, NO);
+                    };
+                    if (bbQueue) {
+                        dispatch_async(bbQueue, pubBlock);
+                    } else {
+                        pubBlock();
+                    }
+                    TweakAppendLog(@"Published fallback bulletin via BBServer (alwaysToLockScreen:)");
                     return;
                 }
-                if ([ctrl respondsToSelector:addSel5]) {
-                    ((void (*)(id, SEL, id, id, unsigned long long, BOOL, id))[ctrl methodForSelector:addSel5])(ctrl, addSel5, nil, req, 2ULL, YES, nil);
-                    AudioServicesPlaySystemSound(1007);
-                    TweakAppendLog(@"Delivered banner fallback via SBBulletinBannerController (playLightsAndSirens:)");
+                if ([gBBServer respondsToSelector:pubPlain]) {
+                    void (^pubBlock)(void) = ^{
+                        ((void (*)(id, SEL, id, unsigned long long))[gBBServer methodForSelector:pubPlain])(
+                            gBBServer, pubPlain, req, 15ULL);
+                    };
+                    if (bbQueue) {
+                        dispatch_async(bbQueue, pubBlock);
+                    } else {
+                        pubBlock();
+                    }
+                    TweakAppendLog(@"Published fallback bulletin via BBServer (publishBulletin:destinations:)");
                     return;
+                }
+            }
+
+            if (bannerClass) {
+                id ctrl = nil;
+                SEL sharedIfExistsSel = NSSelectorFromString(@"sharedInstanceIfExists");
+                SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+                if ([bannerClass respondsToSelector:sharedIfExistsSel]) {
+                    ctrl = ((id (*)(id, SEL))[bannerClass methodForSelector:sharedIfExistsSel])(bannerClass, sharedIfExistsSel);
+                }
+                if (!ctrl && [bannerClass respondsToSelector:sharedSel]) {
+                    ctrl = ((id (*)(id, SEL))[bannerClass methodForSelector:sharedSel])(bannerClass, sharedSel);
+                }
+
+                if (ctrl) {
+                    SEL addSel3 = NSSelectorFromString(@"observer:addBulletin:forFeed:");
+                    SEL addSel5 = NSSelectorFromString(@"observer:addBulletin:forFeed:playLightsAndSirens:withReply:");
+                    if ([ctrl respondsToSelector:addSel3]) {
+                        ((void (*)(id, SEL, id, id, unsigned long long))[ctrl methodForSelector:addSel3])(ctrl, addSel3, nil, req, 2ULL);
+                        AudioServicesPlaySystemSound(1007);
+                        TweakAppendLog(@"Delivered banner fallback via SBBulletinBannerController (forFeed:)");
+                        return;
+                    }
+                    if ([ctrl respondsToSelector:addSel5]) {
+                        ((void (*)(id, SEL, id, id, unsigned long long, BOOL, id))[ctrl methodForSelector:addSel5])(ctrl, addSel5, nil, req, 2ULL, YES, nil);
+                        AudioServicesPlaySystemSound(1007);
+                        TweakAppendLog(@"Delivered banner fallback via SBBulletinBannerController (playLightsAndSirens:)");
+                        return;
+                    }
                 }
             }
         }
@@ -724,6 +888,54 @@ static void TransferToggleInit(void) {
             NSString *safeTitle = (title && [title isKindOfClass:[NSString class]]) ? title : @"上传完成";
             PresentSystemUploadNotification(safeTitle, message);
         }
+    });
+
+    dlopen("/System/Library/PrivateFrameworks/BulletinBoard.framework/BulletinBoard", RTLD_LAZY);
+    Class bbServerClass = objc_getClass("BBServer");
+    if (bbServerClass) {
+        if (class_getInstanceMethod(bbServerClass, @selector(init))) {
+            MSHookMessageEx(
+                bbServerClass,
+                @selector(init),
+                (IMP)hook_BBServer_init,
+                (IMP *)&orig_BBServer_init
+            );
+        }
+        SEL loadAllPluginsSel = NSSelectorFromString(@"_loadAllDataProviderPluginBundles");
+        if (class_getInstanceMethod(bbServerClass, loadAllPluginsSel)) {
+            MSHookMessageEx(
+                bbServerClass,
+                loadAllPluginsSel,
+                (IMP)hook_BBServer_loadAllPlugins,
+                (IMP *)&orig_BBServer_loadAllPlugins
+            );
+        }
+    }
+
+    Class bbLocalStoreClass = objc_getClass("BBLocalDataProviderStore");
+    if (bbLocalStoreClass) {
+        SEL initDelQSel = NSSelectorFromString(@"initWithDelegate:queue:");
+        if (class_getInstanceMethod(bbLocalStoreClass, initDelQSel)) {
+            MSHookMessageEx(
+                bbLocalStoreClass,
+                initDelQSel,
+                (IMP)hook_BBLocalStore_initWithDelegateQueue,
+                (IMP *)&orig_BBLocalStore_initWithDelegateQueue
+            );
+        }
+        SEL loadAllSel = NSSelectorFromString(@"loadAllDataProviders");
+        if (class_getInstanceMethod(bbLocalStoreClass, loadAllSel)) {
+            MSHookMessageEx(
+                bbLocalStoreClass,
+                loadAllSel,
+                (IMP)hook_BBLocalStore_loadAll,
+                (IMP *)&orig_BBLocalStore_loadAll
+            );
+        }
+    }
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        EnsureBulletinDataProviderRegistered();
     });
 
     Class iconClass = objc_getClass("SBApplicationIcon");
