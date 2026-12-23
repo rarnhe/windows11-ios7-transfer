@@ -93,6 +93,40 @@ static BOOL IsBulletinPluginActive(void) {
     return (st == NOTIFY_STATUS_OK && active != 0);
 }
 
+static NSString *TweakPercentEncodeQueryValue(NSString *val) {
+    if (!val || val.length == 0) return @"";
+    NSData *utf8 = [val dataUsingEncoding:NSUTF8StringEncoding];
+    if (!utf8 || utf8.length == 0) return @"";
+    const unsigned char *bytes = (const unsigned char *)utf8.bytes;
+    NSMutableString *out = [NSMutableString stringWithCapacity:utf8.length * 3];
+    static const char hex[] = "0123456789ABCDEF";
+    for (NSUInteger i = 0; i < utf8.length; i++) {
+        unsigned char c = bytes[i];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~') {
+            [out appendFormat:@"%c", c];
+        } else {
+            [out appendFormat:@"%%%c%c", hex[(c >> 4) & 0x0f], hex[c & 0x0f]];
+        }
+    }
+    return out;
+}
+
+static NSURL *TweakBuildNotificationLaunchURL(NSString *album, NSString *message) {
+    NSString *cleanAlbum = album ? [album stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+    if (cleanAlbum.length > 0) {
+        NSString *urlStr = [NSString stringWithFormat:@"photos-redirect://?transferAlbum=%@", TweakPercentEncodeQueryValue(cleanAlbum)];
+        NSURL *u = [NSURL URLWithString:urlStr];
+        if (u) return u;
+    }
+    if (message && ([message rangeOfString:@"照片"].location != NSNotFound ||
+                    [message rangeOfString:@"相簿"].location != NSNotFound)) {
+        NSURL *u = [NSURL URLWithString:@"photos-redirect://"];
+        if (u) return u;
+    }
+    return [NSURL URLWithString:kLocalhostUrl];
+}
+
 @interface NSObject (TransferSpringBoardPrivate)
 + (instancetype)sharedInstance;
 - (id)model;
@@ -683,7 +717,7 @@ static void hook_BBLocalStore_loadAll(id self, SEL _cmd) {
     });
 }
 
-static void PresentSystemUploadNotification(NSString *title, NSString *message) {
+static void PresentSystemUploadNotification(NSString *title, NSString *message, NSString *album) {
     NSString *safeTitle = (title && title.length > 0) ? title : @"上传完成";
     NSString *safeMsg = (message && message.length > 0) ? message : @"";
     if (safeMsg.length == 0) return;
@@ -758,8 +792,9 @@ static void PresentSystemUploadNotification(NSString *title, NSString *message) 
                 SEL actionUrlSel = NSSelectorFromString(@"actionWithLaunchURL:");
                 SEL actionFactorySel = NSSelectorFromString(@"action");
                 if ([actionClass respondsToSelector:actionUrlSel]) {
+                    NSURL *launchUrl = TweakBuildNotificationLaunchURL(album, safeMsg);
                     act = ((id (*)(id, SEL, id))[actionClass methodForSelector:actionUrlSel])(
-                        actionClass, actionUrlSel, [NSURL URLWithString:kLocalhostUrl]);
+                        actionClass, actionUrlSel, launchUrl);
                 }
                 if (!act && [actionClass respondsToSelector:actionFactorySel]) {
                     act = ((id (*)(id, SEL))[actionClass methodForSelector:actionFactorySel])(actionClass, actionFactorySel);
@@ -884,9 +919,11 @@ static void TransferToggleInit(void) {
         if (!payload || ![payload isKindOfClass:[NSDictionary class]]) return;
         NSString *title = payload[@"title"];
         NSString *message = payload[@"message"];
+        NSString *album = payload[@"album"];
         if (message && [message isKindOfClass:[NSString class]] && message.length > 0) {
             NSString *safeTitle = (title && [title isKindOfClass:[NSString class]]) ? title : @"上传完成";
-            PresentSystemUploadNotification(safeTitle, message);
+            NSString *safeAlbum = (album && [album isKindOfClass:[NSString class]]) ? album : @"";
+            PresentSystemUploadNotification(safeTitle, message, safeAlbum);
         }
     });
 

@@ -198,7 +198,7 @@ function testIos7MediaLibraryRouting(sampleDir: string): void {
     const photosCalls: Array<{ path: string; album: string; isVideo: boolean; bytes: Buffer }> = [];
     const videosCalls: Array<{ path: string; fileName: string; album: string; bytes: Buffer }> = [];
     const albumCalls: string[] = [];
-    const notifyCalls: Array<{ title: string; message: string }> = [];
+    const notifyCalls: Array<{ title: string; message: string; album: string }> = [];
     let rejectPhotosVideo = false;
     let syncedAlbumsStore = [
       { id: 'sync-uuid-1', name: '京都旅行', count: 3 },
@@ -266,8 +266,8 @@ function testIos7MediaLibraryRouting(sampleDir: string): void {
         const [removed] = syncedAlbumsStore.splice(idx, 1);
         return { ok: true, name: removed.name, deletedAssets: removed.count, deletedFiles: removed.count };
       },
-      __ios7NotifyUploadComplete: (title: string, message: string) => {
-        notifyCalls.push({ title, message });
+      __ios7NotifyUploadComplete: (title: string, message: string, album?: string) => {
+        notifyCalls.push({ title, message, album: album || '' });
         return true;
       },
       __ios7HttpStart: (port: number, handler: (req: any) => any) => {
@@ -420,19 +420,19 @@ function testIos7MediaLibraryRouting(sampleDir: string): void {
     assert(fs.existsSync(path.join(sampleDir, '旅行2026')));
     assert.deepEqual(albumCalls, ['旅行2026']);
 
-    // 7. POST /api/upload-done invokes native iOS 7 system notification bridge
+    // 7. POST /api/upload-done invokes native iOS 7 system notification bridge with album metadata
     const notifyRes = httpHandler!({
       method: 'POST',
-      url: `/api/upload-done?title=${encodeURIComponent('上传完成')}&message=${encodeURIComponent('全部 3 个文件已处理')}`,
+      url: `/api/upload-done?title=${encodeURIComponent('上传完成')}&message=${encodeURIComponent('旅行2026相簿已上传')}&album=${encodeURIComponent('旅行2026')}`,
       path: '/api/upload-done',
-      query: `title=${encodeURIComponent('上传完成')}&message=${encodeURIComponent('全部 3 个文件已处理')}`,
+      query: `title=${encodeURIComponent('上传完成')}&message=${encodeURIComponent('旅行2026相簿已上传')}&album=${encodeURIComponent('旅行2026')}`,
       headers: {},
       bodyText: '',
       remoteAddress: '192.168.1.10'
     });
     assert.equal(notifyRes.status, 200);
     assert.deepEqual(JSON.parse(notifyRes.bodyText), { ok: true, notified: true });
-    assert.deepEqual(notifyCalls, [{ title: '上传完成', message: '全部 3 个文件已处理' }]);
+    assert.deepEqual(notifyCalls, [{ title: '上传完成', message: '旅行2026相簿已上传', album: '旅行2026' }]);
 
     // 8. Independent synced photo folders: list & delete accessible from BOTH 127.0.0.1 and LAN 192.168.1.10
     const listLoop = httpHandler!({

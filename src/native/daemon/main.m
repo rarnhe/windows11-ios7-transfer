@@ -389,8 +389,9 @@ static BOOL IsBulletinPluginActive(void) {
     return (st == NOTIFY_STATUS_OK && active != 0);
 }
 
-static NSString *const kPhotosReqPlistPath = @"/var/mobile/JSCTools/.photos_req.plist";
-static NSString *const kPhotosRespPlistPath = @"/var/mobile/JSCTools/.photos_resp.plist";
+static NSString *const kPhotosIpcDirPath = @"/var/mobile/Media/PhotoData/TransferIPC";
+static NSString *const kPhotosReqPlistPath = @"/var/mobile/Media/PhotoData/TransferIPC/req.plist";
+static NSString *const kPhotosRespPlistPath = @"/var/mobile/Media/PhotoData/TransferIPC/resp.plist";
 
 static BOOL IsPhotosHelperActive(void) {
     int tok = NOTIFY_TOKEN_INVALID;
@@ -417,7 +418,10 @@ static NSDictionary *InvokePhotosHelperSync(NSDictionary *reqPayload, NSTimeInte
     dispatch_semaphore_t lock = PhotosHelperIpcLock();
     dispatch_semaphore_wait(lock, DISPATCH_TIME_FOREVER);
 
-    EnsureBaseDir();
+    [[NSFileManager defaultManager] createDirectoryAtPath:kPhotosIpcDirPath
+                              withIntermediateDirectories:YES
+                                               attributes:nil
+                                                    error:nil];
     unlink([kPhotosRespPlistPath UTF8String]);
 
     NSString *reqId = [NSString stringWithFormat:@"%llu-%u",
@@ -437,7 +441,7 @@ static NSDictionary *InvokePhotosHelperSync(NSDictionary *reqPayload, NSTimeInte
     if (![mutableReq writeToFile:kPhotosReqPlistPath atomically:YES]) {
         if (respToken != NOTIFY_TOKEN_INVALID) notify_cancel(respToken);
         dispatch_semaphore_signal(lock);
-        return @{@"ok": @NO, @"error": @"Failed to write .photos_req.plist"};
+        return @{@"ok": @NO, @"error": @"Failed to write PhotoData/TransferIPC/req.plist"};
     }
     notify_post("com.local.jsc.photos.req");
 
@@ -730,15 +734,20 @@ static BOOL MoveSavedAssetToSyncedAlbumSync(NSURL *savedAssetUrl, NSString *albu
         return NO;
     }
 
-    if (IsPhotosHelperActive()) {
+    BOOL helperReady = IsPhotosHelperActive();
+    if (!helperReady) {
+        usleep(200000);
+        helperReady = IsPhotosHelperActive();
+    }
+    if (helperReady) {
         NSDictionary *resp = InvokePhotosHelperSync(@{
             @"op": @"move",
             @"assetUrl": savedAssetUrl.absoluteString ?: @"",
             @"albumName": albumName
         }, 15.0);
         if (resp && [resp[@"ok"] boolValue]) {
-            AppendLog([NSString stringWithFormat:@"Moved asset %@ to independent synced album '%@' via assetsd helper (savedAssetType=%@)",
-                       savedAssetUrl.absoluteString ?: @"", albumName, resp[@"savedAssetType"] ?: @"2"]);
+            AppendLog([NSString stringWithFormat:@"Moved asset %@ to independent synced album '%@' via assetsd helper (savedAssetType=%@, camRollExcluded=%@)",
+                       savedAssetUrl.absoluteString ?: @"", albumName, resp[@"savedAssetType"] ?: @"?", resp[@"camRollExcluded"] ?: @"?"]);
             return YES;
         }
         AppendLog([NSString stringWithFormat:@"assetsd helper failed moving asset %@ to synced album '%@': %@",
@@ -916,11 +925,25 @@ static BOOL MoveSavedAssetToSyncedAlbumSync(NSURL *savedAssetUrl, NSString *albu
                 }
             }
 
-            // Reclassify asset out of Camera Roll (3 -> 2: synced asset)
+            // Reclassify asset out of Camera Roll (3/256 -> synced asset, default 0 on iOS 7)
+            short fallbackSyncedType = 0;
+            Class maClass = NSClassFromString(@"PLManagedAsset");
+            if (maClass) {
+                for (NSString *sn in @[@"savedAssetTypeForSyncedAssets", @"savedAssetTypeForPhotoLibrary", @"savedAssetTypeForITunesSyncedAssets"]) {
+                    SEL s = NSSelectorFromString(sn);
+                    if ([maClass respondsToSelector:s]) {
+                        short v = ((short (*)(id, SEL))[maClass methodForSelector:s])(maClass, s);
+                        if (v != 3 && v != 256) {
+                            fallbackSyncedType = v;
+                            break;
+                        }
+                    }
+                }
+            }
             if ([asset respondsToSelector:setSavedTypeSel]) {
-                ((void (*)(id, SEL, short))[asset methodForSelector:setSavedTypeSel])(asset, setSavedTypeSel, (short)2);
+                ((void (*)(id, SEL, short))[asset methodForSelector:setSavedTypeSel])(asset, setSavedTypeSel, fallbackSyncedType);
             } else if (asset.entity.attributesByName[@"savedAssetType"]) {
-                [asset setValue:@(2) forKey:@"savedAssetType"];
+                [asset setValue:@(fallbackSyncedType) forKey:@"savedAssetType"];
             } else {
                 attemptReason = @"savedAssetType attribute/setter missing on asset";
                 return;
@@ -963,7 +986,7 @@ static BOOL MoveSavedAssetToSyncedAlbumSync(NSURL *savedAssetUrl, NSString *albu
     }
 
     if (moved) {
-        AppendLog([NSString stringWithFormat:@"Moved asset %@ to independent synced album '%@' (kind=1550, savedAssetType=2)",
+        AppendLog([NSString stringWithFormat:@"Moved asset %@ to independent synced album '%@' via local fallback (kind=1550)",
                    savedAssetUrl.absoluteString ?: @"", albumName]);
     } else {
         AppendLog([NSString stringWithFormat:@"Warning: failed to move asset %@ to synced album '%@': %@; falling back to regular album",
@@ -1202,10 +1225,12 @@ static NSDictionary *DeleteSyncedPhotoFolderSync(NSString *albumId, NSString *al
             if (![obj isKindOfClass:[NSManagedObject class]]) continue;
             NSManagedObject *asset = (NSManagedObject *)obj;
             NSDictionary *aAttrs = asset.entity.attributesByName;
-            // Safety guard: ONLY delete synced assets (savedAssetType == 2), never Camera Roll (3)
+            // Safety guard: NEVER delete Camera Roll assets (savedAssetType 3 or 256)
             if (!aAttrs[@"savedAssetType"]) continue;
             id savedTypeVal = [asset valueForKey:@"savedAssetType"];
-            if (![savedTypeVal respondsToSelector:@selector(intValue)] || [savedTypeVal intValue] != 2) {
+            if (![savedTypeVal respondsToSelector:@selector(intValue)]) continue;
+            int st = [savedTypeVal intValue];
+            if (st == 3 || st == 256) {
                 continue;
             }
             [syncedAssetsToDelete addObject:asset];
@@ -1656,17 +1681,19 @@ static NSString *ParseQueryParam(NSString *query, NSString *key) {
 
 static BOOL IsSpringBoardTweakActive(void);
 
-static BOOL TriggerSystemUploadNotification(NSString *title, NSString *message) {
+static BOOL TriggerSystemUploadNotification(NSString *title, NSString *message, NSString *album) {
     NSString *safeTitle = (title && title.length > 0) ? title : @"上传完成";
     NSString *safeMsg = (message && message.length > 0) ? message : @"";
+    NSString *safeAlbum = album ? [album stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
     if (safeMsg.length == 0) return NO;
 
-    AppendLog([NSString stringWithFormat:@"Upload complete notification: %@ - %@", safeTitle, safeMsg]);
+    AppendLog([NSString stringWithFormat:@"Upload complete notification: %@ - %@ (album='%@')", safeTitle, safeMsg, safeAlbum]);
     if (IsBulletinPluginActive() || IsSpringBoardTweakActive()) {
         EnsureBaseDir();
         NSDictionary *payload = @{
             @"title": safeTitle,
             @"message": safeMsg,
+            @"album": safeAlbum,
             @"ts": @([[NSDate date] timeIntervalSince1970])
         };
         if ([payload writeToFile:NotifyPlistPath() atomically:YES]) {
@@ -2174,10 +2201,11 @@ static int ConnectTcpHostPort(NSString *host, int port) {
                albumName, (long)finalDone, (long)finalFailed, (long)totalCount, wasCancelled ? @"YES" : @"NO"]);
 
     if (!wasCancelled && totalCount > 0) {
-        NSString *nTitle = (finalFailed > 0) ? @"相簿上传结束（有失败项）" : @"相簿上传完成";
-        NSString *nBody = [NSString stringWithFormat:@"「%@」：成功 %ld 个，失败 %ld 个（共 %ld 个）",
-                           albumName, (long)finalDone, (long)finalFailed, (long)totalCount];
-        TriggerSystemUploadNotification(nTitle, nBody);
+        NSString *nTitle = (finalFailed > 0) ? @"相簿上传结束（有失败项）" : @"上传完成";
+        NSString *nBody = (finalFailed > 0)
+            ? [NSString stringWithFormat:@"「%@」：成功 %ld 个，失败 %ld 个（共 %ld 个）", albumName, (long)finalDone, (long)finalFailed, (long)totalCount]
+            : [NSString stringWithFormat:@"%@相簿已上传", albumName];
+        TriggerSystemUploadNotification(nTitle, nBody, albumName);
     }
 }
 
@@ -3399,10 +3427,11 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
         return DeleteSyncedPhotoFolderSync(albumId, albumName);
     };
 
-    ctx[@"__ios7NotifyUploadComplete"] = ^BOOL(JSValue *titleVal, JSValue *msgVal) {
+    ctx[@"__ios7NotifyUploadComplete"] = ^BOOL(JSValue *titleVal, JSValue *msgVal, JSValue *albumVal) {
         NSString *title = (titleVal && !titleVal.isUndefined && !titleVal.isNull) ? [titleVal toString] : @"上传完成";
         NSString *message = (msgVal && !msgVal.isUndefined && !msgVal.isNull) ? [msgVal toString] : @"";
-        return TriggerSystemUploadNotification(title, message);
+        NSString *album = (albumVal && !albumVal.isUndefined && !albumVal.isNull) ? [albumVal toString] : @"";
+        return TriggerSystemUploadNotification(title, message, album);
     };
 
     ctx[@"__ios7HttpStart"] = ^int(JSValue *portVal, JSValue *handlerVal) {

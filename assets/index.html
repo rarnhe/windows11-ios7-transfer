@@ -701,6 +701,7 @@ h1{
     photosCount: 0,
     videosCount: 0,
     filesCount: 0,
+    uploadedAlbums: [],
     targetFolder: '',
     xhr: null,
     lastError: '',
@@ -1539,12 +1540,13 @@ h1{
     }
   }
 
-  function notifyIos7UploadComplete(titleText, bodyText) {
+  function notifyIos7UploadComplete(titleText, bodyText, albumName) {
     if (meta.host !== 'ios7') { return; }
     try {
       var xhr = new XMLHttpRequest();
       var url = 'api/upload-done?title=' + encodeURIComponent(titleText || '上传完成') +
-        '&message=' + encodeURIComponent(bodyText || '');
+        '&message=' + encodeURIComponent(bodyText || '') +
+        (albumName ? ('&album=' + encodeURIComponent(albumName)) : '');
       xhr.open('POST', url, true);
       xhr.send('');
     } catch (e) {}
@@ -1576,7 +1578,22 @@ h1{
       updateUploadPanel(summary, 100, false);
     }
     if (meta.host === 'ios7' && !upState.cancelled && total > 0 && summary) {
-      notifyIos7UploadComplete(hasError ? '上传结束（有失败项）' : '上传完成', summary);
+      var notifyBody = summary;
+      var notifyAlbum = '';
+      if (!hasError) {
+        if (upState.uploadedAlbums.length === 1) {
+          notifyAlbum = upState.uploadedAlbums[0];
+          notifyBody = notifyAlbum + '相簿已上传';
+        } else if (upState.uploadedAlbums.length > 1) {
+          notifyAlbum = upState.uploadedAlbums[0];
+          notifyBody = upState.uploadedAlbums[0] + '等' + upState.uploadedAlbums.length + '个相簿已上传';
+        } else if (upState.photosCount > 0 && upState.videosCount === 0) {
+          notifyBody = '照片已上传（' + upState.photosCount + '张）';
+        } else if (upState.videosCount > 0 && upState.photosCount === 0) {
+          notifyBody = '视频已上传（' + upState.videosCount + '个）';
+        }
+      }
+      notifyIos7UploadComplete(hasError ? '上传结束（有失败项）' : '上传完成', notifyBody, notifyAlbum);
     }
     fetchFileList(false);
   }
@@ -1735,6 +1752,7 @@ h1{
           }
           if (xhr.status >= 200 && xhr.status < 300) {
             var targetKind = '';
+            var respAlbum = '';
             try {
               var resp = JSON.parse(xhr.responseText || '{}');
               if (resp && resp.fileName) {
@@ -1742,6 +1760,9 @@ h1{
               }
               if (resp && resp.target) {
                 targetKind = String(resp.target);
+              }
+              if (resp && resp.album) {
+                respAlbum = String(resp.album);
               }
             } catch (e) {}
 
@@ -1753,6 +1774,20 @@ h1{
             if (targetKind === 'photos') { upState.photosCount++; }
             else if (targetKind === 'videos') { upState.videosCount++; }
             else { upState.filesCount++; }
+            var finalAlbum = respAlbum || (targetKind === 'photos' && entryFolder ? entryFolder : '');
+            if (finalAlbum) {
+              var albumExists = false;
+              var ai;
+              for (ai = 0; ai < upState.uploadedAlbums.length; ai++) {
+                if (upState.uploadedAlbums[ai] === finalAlbum) {
+                  albumExists = true;
+                  break;
+                }
+              }
+              if (!albumExists) {
+                upState.uploadedAlbums.push(finalAlbum);
+              }
+            }
             upState.doneCount++;
             upState.index++;
             uploadNextFile();
@@ -1856,6 +1891,7 @@ h1{
     upState.photosCount = 0;
     upState.videosCount = 0;
     upState.filesCount = 0;
+    upState.uploadedAlbums = [];
     upState.targetFolder = activeFolder || '';
     upState.xhr = null;
     upState.lastError = '';

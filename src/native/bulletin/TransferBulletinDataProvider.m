@@ -41,6 +41,40 @@ static void EnsureBulletinBoardLoaded(void) {
     });
 }
 
+static NSString *PercentEncodeQueryValue(NSString *val) {
+    if (!val || val.length == 0) return @"";
+    NSData *utf8 = [val dataUsingEncoding:NSUTF8StringEncoding];
+    if (!utf8 || utf8.length == 0) return @"";
+    const unsigned char *bytes = (const unsigned char *)utf8.bytes;
+    NSMutableString *out = [NSMutableString stringWithCapacity:utf8.length * 3];
+    static const char hex[] = "0123456789ABCDEF";
+    for (NSUInteger i = 0; i < utf8.length; i++) {
+        unsigned char c = bytes[i];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~') {
+            [out appendFormat:@"%c", c];
+        } else {
+            [out appendFormat:@"%%%c%c", hex[(c >> 4) & 0x0f], hex[c & 0x0f]];
+        }
+    }
+    return out;
+}
+
+static NSURL *BuildNotificationLaunchURL(NSString *album, NSString *message) {
+    NSString *cleanAlbum = album ? [album stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+    if (cleanAlbum.length > 0) {
+        NSString *urlStr = [NSString stringWithFormat:@"photos-redirect://?transferAlbum=%@", PercentEncodeQueryValue(cleanAlbum)];
+        NSURL *u = [NSURL URLWithString:urlStr];
+        if (u) return u;
+    }
+    if (message && ([message rangeOfString:@"照片"].location != NSNotFound ||
+                    [message rangeOfString:@"相簿"].location != NSNotFound)) {
+        NSURL *u = [NSURL URLWithString:@"photos-redirect://"];
+        if (u) return u;
+    }
+    return [NSURL URLWithString:kLocalhostUrl];
+}
+
 @interface TransferBulletinDataProvider : NSObject <BBDataProvider>
 @property (nonatomic, strong) NSLock *recordsLock;
 @property (nonatomic, strong) NSMutableArray *records;
@@ -338,8 +372,10 @@ static void EnsureBulletinBoardLoaded(void) {
         SEL actionUrlSel = NSSelectorFromString(@"actionWithLaunchURL:");
         SEL actionFactorySel = NSSelectorFromString(@"action");
         if ([actionClass respondsToSelector:actionUrlSel]) {
+            NSString *album = [rec[@"album"] isKindOfClass:[NSString class]] ? rec[@"album"] : @"";
+            NSURL *launchUrl = BuildNotificationLaunchURL(album, message);
             act = ((id (*)(id, SEL, id))[actionClass methodForSelector:actionUrlSel])(
-                actionClass, actionUrlSel, [NSURL URLWithString:kLocalhostUrl]);
+                actionClass, actionUrlSel, launchUrl);
         }
         if (!act && [actionClass respondsToSelector:actionFactorySel]) {
             act = ((id (*)(id, SEL))[actionClass methodForSelector:actionFactorySel])(actionClass, actionFactorySel);
@@ -466,6 +502,7 @@ static void EnsureBulletinBoardLoaded(void) {
     if (title.length == 0) title = @"上传完成";
     NSString *message = [payload[@"message"] isKindOfClass:[NSString class]] ? payload[@"message"] : @"";
     if (message.length == 0) return;
+    NSString *album = [payload[@"album"] isKindOfClass:[NSString class]] ? payload[@"album"] : @"";
 
     double ts = [payload[@"ts"] respondsToSelector:@selector(doubleValue)]
         ? [payload[@"ts"] doubleValue]
@@ -477,6 +514,7 @@ static void EnsureBulletinBoardLoaded(void) {
         @"id": uniqueId,
         @"title": title,
         @"message": message,
+        @"album": album,
         @"ts": @(ts)
     };
 

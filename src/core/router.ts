@@ -34,7 +34,7 @@ export interface SimpleRouterOptions {
   deleteItem?: (item: SharedItem) => boolean;
   listSyncedAlbums?: () => SyncedAlbumDTO[];
   deleteSyncedAlbum?: (id: string, name: string) => DeleteSyncedAlbumResult;
-  notifyUploadComplete?: (title: string, message: string) => boolean;
+  notifyUploadComplete?: (title: string, message: string, album?: string) => boolean;
   albumTemplate: string;
 }
 
@@ -234,9 +234,10 @@ export function createSimpleShareRouter(opts: SimpleRouterOptions): (req: ShareR
         }
         var notifyTitle = parseQueryParam(queryStr, 'title') || '上传完成';
         var notifyMsg = parseQueryParam(queryStr, 'message');
+        var notifyAlbum = parseQueryParam(queryStr, 'album');
         var notified = false;
         try {
-          notified = Boolean(opts.notifyUploadComplete(notifyTitle, notifyMsg));
+          notified = Boolean(opts.notifyUploadComplete(notifyTitle, notifyMsg, notifyAlbum));
         } catch (_err) {
           notified = false;
         }

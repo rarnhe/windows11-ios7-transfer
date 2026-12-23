@@ -243,8 +243,10 @@ function testClassicJScriptCompilerAndSharedCodecs(): void {
     !indexHtml.includes('id="upload-notify"') &&
       !indexHtml.includes('window.Notification') &&
       indexHtml.includes('api/upload-done') &&
+      indexHtml.includes('相簿已上传') &&
+      indexHtml.includes('&album=') &&
       indexHtml.includes("meta.host !== 'ios7'"),
-    'assets/index.html must not show HTML/Web completion popups and must trigger api/upload-done only for ios7'
+    'assets/index.html must not show HTML/Web completion popups and must trigger api/upload-done with album message only for ios7'
   );
   assert(
     indexHtml.includes('上传相簿') &&

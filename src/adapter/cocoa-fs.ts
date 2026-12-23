@@ -47,7 +47,7 @@ declare function __ios7SaveToVideos(filePath: string, fileName: string, albumNam
 declare function __ios7CreatePhotoAlbum(albumName: string): NativeIos7MediaResult;
 declare function __ios7ListSyncedAlbums(): SyncedAlbumDTO[];
 declare function __ios7DeleteSyncedAlbum(albumId: string, albumName: string): DeleteSyncedAlbumResult;
-declare function __ios7NotifyUploadComplete(title: string, message: string): boolean;
+declare function __ios7NotifyUploadComplete(title: string, message: string, album?: string): boolean;
 
 function normalizeRoot(dirPath: string): string {
   var s = String(dirPath || '/var/mobile/Media/DCIM');
@@ -291,9 +291,9 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
     return Boolean(__ios7DeleteFile(item.full));
   }
 
-  function notifyComplete(titleText: string, message: string): boolean {
+  function notifyComplete(titleText: string, message: string, album?: string): boolean {
     if (typeof __ios7NotifyUploadComplete !== 'function') return false;
-    return Boolean(__ios7NotifyUploadComplete(String(titleText || '上传完成'), String(message || '')));
+    return Boolean(__ios7NotifyUploadComplete(String(titleText || '上传完成'), String(message || ''), String(album || '')));
   }
 
   function listSyncedAlbums(): SyncedAlbumDTO[] {

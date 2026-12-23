@@ -237,13 +237,13 @@ chown root:wheel /usr/local/bin/jsc_daemon 2>/dev/null || true
 chmod 0755 /usr/local/bin/jsc_daemon
 
 echo "[2/7] Installing /var/mobile/JSCTools/main.js..."
-mkdir -p /var/mobile/JSCTools /var/mobile/JSCTools/inbox /var/mobile/JSCTools/video_queue
+mkdir -p /var/mobile/JSCTools /var/mobile/JSCTools/inbox /var/mobile/JSCTools/video_queue /var/mobile/Media/PhotoData/TransferIPC
 cp "$DIR/main.js" /var/mobile/JSCTools/main.js
 if [ ! -f /var/mobile/JSCTools/.state ]; then
   printf "0" > /var/mobile/JSCTools/.state
 fi
-chown -R mobile:mobile /var/mobile/JSCTools 2>/dev/null || true
-chmod 0755 /var/mobile/JSCTools /var/mobile/JSCTools/inbox /var/mobile/JSCTools/video_queue
+chown -R mobile:mobile /var/mobile/JSCTools /var/mobile/Media/PhotoData/TransferIPC 2>/dev/null || true
+chmod 0755 /var/mobile/JSCTools /var/mobile/JSCTools/inbox /var/mobile/JSCTools/video_queue /var/mobile/Media/PhotoData/TransferIPC
 chmod 0644 /var/mobile/JSCTools/main.js /var/mobile/JSCTools/.state
 if command -v sqlite3 >/dev/null 2>&1 && [ -f /var/mobile/Library/TCC/TCC.db ]; then
   sqlite3 /var/mobile/Library/TCC/TCC.db \
@@ -294,13 +294,14 @@ chmod 0644 /Library/LaunchDaemons/com.local.jscdaemon.plist
 launchctl unload /Library/LaunchDaemons/com.local.jscdaemon.plist 2>/dev/null || true
 launchctl load -w /Library/LaunchDaemons/com.local.jscdaemon.plist
 
-echo "[7/7] Refreshing icon cache and restarting assetsd / SpringBoard..."
+echo "[7/7] Refreshing icon cache and restarting assetsd / MobileSlideShow / SpringBoard..."
 if command -v su >/dev/null 2>&1; then
   su mobile -c uicache 2>/dev/null || uicache 2>/dev/null || true
 else
   uicache 2>/dev/null || true
 fi
-killall assetsd 2>/dev/null || true
+killall -9 assetsd 2>/dev/null || true
+killall -9 MobileSlideShow 2>/dev/null || true
 killall -9 SpringBoard 2>/dev/null || true
 
 echo "Transfer.app + jsc_daemon + TransferToggle + TransferPhotos + TransferBulletin installed successfully."
@@ -403,12 +404,12 @@ EOF
   cat > "$debroot/DEBIAN/postinst" << 'EOF'
 #!/bin/sh
 set -e
-mkdir -p /var/mobile/JSCTools /var/mobile/JSCTools/inbox /var/mobile/JSCTools/video_queue
+mkdir -p /var/mobile/JSCTools /var/mobile/JSCTools/inbox /var/mobile/JSCTools/video_queue /var/mobile/Media/PhotoData/TransferIPC
 if [ ! -f /var/mobile/JSCTools/.state ]; then
   printf "0" > /var/mobile/JSCTools/.state
 fi
-chown -R mobile:mobile /var/mobile/JSCTools 2>/dev/null || true
-chmod 0755 /var/mobile/JSCTools /var/mobile/JSCTools/inbox /var/mobile/JSCTools/video_queue
+chown -R mobile:mobile /var/mobile/JSCTools /var/mobile/Media/PhotoData/TransferIPC 2>/dev/null || true
+chmod 0755 /var/mobile/JSCTools /var/mobile/JSCTools/inbox /var/mobile/JSCTools/video_queue /var/mobile/Media/PhotoData/TransferIPC
 if command -v sqlite3 >/dev/null 2>&1 && [ -f /var/mobile/Library/TCC/TCC.db ]; then
   sqlite3 /var/mobile/Library/TCC/TCC.db \
     "INSERT OR REPLACE INTO access (service, client, client_type, allowed, prompt_count) VALUES ('kTCCServicePhotos', 'com.local.jscdaemon', 0, 1, 1);" \
@@ -437,7 +438,8 @@ chmod 0755 \
 launchctl unload /Library/LaunchDaemons/com.local.jscdaemon.plist 2>/dev/null || true
 launchctl load -w /Library/LaunchDaemons/com.local.jscdaemon.plist 2>/dev/null || true
 su mobile -c uicache 2>/dev/null || uicache 2>/dev/null || true
-killall assetsd 2>/dev/null || true
+killall -9 assetsd 2>/dev/null || true
+killall -9 MobileSlideShow 2>/dev/null || true
 if [ -z "${CYDIA:-}" ]; then
   killall -9 SpringBoard 2>/dev/null || true
 fi

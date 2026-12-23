@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import <CoreData/CoreData.h>
+#include <substrate.h>
 #include <notify.h>
 #include <dlfcn.h>
 #include <objc/runtime.h>
@@ -8,10 +9,10 @@
 #include <unistd.h>
 #include <string.h>
 
-static NSString *const kBaseDirPath = @"/var/mobile/JSCTools";
-static NSString *const kDaemonLogPath = @"/var/mobile/JSCTools/daemon.log";
-static NSString *const kReqPlistPath = @"/var/mobile/JSCTools/.photos_req.plist";
-static NSString *const kRespPlistPath = @"/var/mobile/JSCTools/.photos_resp.plist";
+static NSString *const kIpcDirPath = @"/var/mobile/Media/PhotoData/TransferIPC";
+static NSString *const kReqPlistPath = @"/var/mobile/Media/PhotoData/TransferIPC/req.plist";
+static NSString *const kRespPlistPath = @"/var/mobile/Media/PhotoData/TransferIPC/resp.plist";
+static NSString *const kHelperLogPath = @"/var/mobile/Media/PhotoData/TransferIPC/helper.log";
 
 static const char *kNotifyPhotosActive = "com.local.jsc.photos.active";
 static const char *kNotifyPhotosReq = "com.local.jsc.photos.req";
@@ -21,17 +22,34 @@ static int gPhotosActiveToken = NOTIFY_TOKEN_INVALID;
 static int gPhotosReqWatchToken = NOTIFY_TOKEN_INVALID;
 static dispatch_queue_t gPhotosIpcQueue = nil;
 static NSString *gLastProcessedReqId = nil;
+static NSString *gHelperTag = @"PhotosHelper";
+
+// MobileSlideShow deep-link state (no UIKit static linkage)
+static NSString *gPendingTargetAlbumName = nil;
+static BOOL (*orig_PhotosApp_openURLSourceAnnotation)(id, SEL, id, id, id, id) = NULL;
+static BOOL (*orig_PhotosApp_handleOpenURL)(id, SEL, id, id) = NULL;
+static BOOL (*orig_PhotosApp_didFinishLaunchingWithOptions)(id, SEL, id, id) = NULL;
+static void (*orig_PhotosApp_applicationOpenURL)(id, SEL, id) = NULL;
+static void (*orig_PhotosApp_didBecomeActive)(id, SEL, id) = NULL;
+
+static void EnsureIpcDir(void) {
+    [[NSFileManager defaultManager] createDirectoryAtPath:kIpcDirPath
+                              withIntermediateDirectories:YES
+                                               attributes:nil
+                                                    error:nil];
+}
 
 static void PhotosHelperLog(NSString *msg) {
     if (!msg) return;
-    FILE *fp = fopen([kDaemonLogPath UTF8String], "a");
+    EnsureIpcDir();
+    FILE *fp = fopen([kHelperLogPath UTF8String], "a");
     if (!fp) return;
     time_t now = time(NULL);
     struct tm tmBuf;
     localtime_r(&now, &tmBuf);
     char ts[32];
     strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmBuf);
-    fprintf(fp, "%s [PhotosHelper] %s\n", ts, [msg UTF8String] ?: "");
+    fprintf(fp, "%s [%s] %s\n", ts, [gHelperTag UTF8String] ?: "PhotosHelper", [msg UTF8String] ?: "");
     fclose(fp);
 }
 
@@ -79,8 +97,7 @@ static NSString *UuidStringFromObject(id val) {
 
 static id UuidValueForAttribute(NSAttributeDescription *attr, NSString *uuidStr) {
     if (!attr || !uuidStr || uuidStr.length == 0) return nil;
-    NSAttributeType attrType = attr.attributeType;
-    if (attrType == NSBinaryDataAttributeType) {
+    if (attr.attributeType == NSBinaryDataAttributeType) {
         NSUUID *u = [[NSUUID alloc] initWithUUIDString:uuidStr];
         if (!u) return nil;
         unsigned char bytes[16];
@@ -119,36 +136,49 @@ static id GetPhotoLibraryInstance(void) {
 
 static BOOL RunLibraryTransaction(void (^block)(id pl, NSManagedObjectContext *moc)) {
     if (!block) return NO;
-    id pl = GetPhotoLibraryInstance();
-    if (!pl) return NO;
 
-    SEL mocSel = NSSelectorFromString(@"managedObjectContext");
-    if (![pl respondsToSelector:mocSel]) {
-        PhotosHelperLog(@"PLPhotoLibrary missing managedObjectContext");
-        return NO;
-    }
+    __block BOOL didRun = NO;
+    void (^mainWork)(void) = ^{
+        id pl = GetPhotoLibraryInstance();
+        if (!pl) return;
 
-    void (^inner)(void) = ^{
-        NSManagedObjectContext *moc = ((id (*)(id, SEL))[pl methodForSelector:mocSel])(pl, mocSel);
-        if (!moc || ![moc isKindOfClass:[NSManagedObjectContext class]]) {
-            block(pl, nil);
+        SEL mocSel = NSSelectorFromString(@"managedObjectContext");
+        if (![pl respondsToSelector:mocSel]) {
+            PhotosHelperLog(@"PLPhotoLibrary missing managedObjectContext");
             return;
         }
-        block(pl, moc);
+
+        void (^inner)(void) = ^{
+            NSManagedObjectContext *moc = ((id (*)(id, SEL))[pl methodForSelector:mocSel])(pl, mocSel);
+            if (!moc || ![moc isKindOfClass:[NSManagedObjectContext class]]) {
+                block(pl, nil);
+                return;
+            }
+            block(pl, moc);
+        };
+
+        SEL txSel = NSSelectorFromString(@"performTransactionAndWait:");
+        SEL blockSel = NSSelectorFromString(@"performBlockAndWait:");
+        if ([pl respondsToSelector:txSel]) {
+            ((void (*)(id, SEL, id))[pl methodForSelector:txSel])(pl, txSel, inner);
+            didRun = YES;
+            return;
+        }
+        if ([pl respondsToSelector:blockSel]) {
+            ((void (*)(id, SEL, id))[pl methodForSelector:blockSel])(pl, blockSel, inner);
+            didRun = YES;
+            return;
+        }
+        inner();
+        didRun = YES;
     };
 
-    SEL txSel = NSSelectorFromString(@"performTransactionAndWait:");
-    SEL blockSel = NSSelectorFromString(@"performBlockAndWait:");
-    if ([pl respondsToSelector:txSel]) {
-        ((void (*)(id, SEL, id))[pl methodForSelector:txSel])(pl, txSel, inner);
-        return YES;
+    if ([NSThread isMainThread]) {
+        mainWork();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), mainWork);
     }
-    if ([pl respondsToSelector:blockSel]) {
-        ((void (*)(id, SEL, id))[pl methodForSelector:blockSel])(pl, blockSel, inner);
-        return YES;
-    }
-    inner();
-    return YES;
+    return didRun;
 }
 
 static NSEntityDescription *FindAlbumEntity(NSManagedObjectContext *moc) {
@@ -160,6 +190,177 @@ static NSEntityDescription *FindAlbumEntity(NSManagedObjectContext *moc) {
         }
     }
     return nil;
+}
+
+static BOOL IsSafeInMemoryPredicate(NSPredicate *pred) {
+    if (!pred) return NO;
+    NSString *fmt = [pred predicateFormat] ?: @"";
+    if (fmt.length == 0) return NO;
+    NSString *upper = [fmt uppercaseString];
+    if ([upper rangeOfString:@"SUBQUERY"].location != NSNotFound) return NO;
+    if ([upper rangeOfString:@"FETCH("].location != NSNotFound) return NO;
+    if ([upper rangeOfString:@"EXISTS"].location != NSNotFound) return NO;
+    if ([upper rangeOfString:@"BLOCKPREDICATE"].location != NSNotFound) return NO;
+    return YES;
+}
+
+static NSPredicate *ExtractFetchPredicateFromAlbum(id albumObj) {
+    if (!albumObj) return nil;
+    SEL fetchReqSel = NSSelectorFromString(@"fetchRequest");
+    if ([albumObj respondsToSelector:fetchReqSel]) {
+        id fr = ((id (*)(id, SEL))[albumObj methodForSelector:fetchReqSel])(albumObj, fetchReqSel);
+        if ([fr isKindOfClass:[NSFetchRequest class]]) {
+            return ((NSFetchRequest *)fr).predicate;
+        }
+    }
+    return nil;
+}
+
+static NSPredicate *FindFetchingAlbumPredicate(id pl, NSManagedObjectContext *moc, int kind) {
+    if (kind == 1600) {
+        SEL crSel = NSSelectorFromString(@"cameraRollAlbum");
+        if (pl && [pl respondsToSelector:crSel]) {
+            id cr = ((id (*)(id, SEL))[pl methodForSelector:crSel])(pl, crSel);
+            NSPredicate *p = ExtractFetchPredicateFromAlbum(cr);
+            if (p) return p;
+        }
+    }
+    if (!moc) return nil;
+    for (NSString *entName in @[@"FetchingAlbum", @"Album", @"GenericAlbum"]) {
+        NSEntityDescription *ent = [NSEntityDescription entityForName:entName inManagedObjectContext:moc];
+        if (!ent || !ent.attributesByName[@"kind"]) continue;
+        NSFetchRequest *req = [[NSFetchRequest alloc] init];
+        req.entity = ent;
+        req.fetchLimit = 1;
+        req.predicate = [NSPredicate predicateWithFormat:@"kind == %d", kind];
+        NSError *err = nil;
+        NSArray *res = [moc executeFetchRequest:req error:&err];
+        if (!err && res.count > 0) {
+            NSPredicate *p = ExtractFetchPredicateFromAlbum(res[0]);
+            if (p) return p;
+        }
+    }
+    return nil;
+}
+
+static void SetAssetSavedTypeValue(NSManagedObject *asset, short val) {
+    if (!asset) return;
+    SEL setSavedTypeSel = NSSelectorFromString(@"setSavedAssetType:");
+    if ([asset respondsToSelector:setSavedTypeSel]) {
+        ((void (*)(id, SEL, short))[asset methodForSelector:setSavedTypeSel])(asset, setSavedTypeSel, val);
+    } else if (asset.entity.attributesByName[@"savedAssetType"]) {
+        [asset setValue:@(val) forKey:@"savedAssetType"];
+    }
+}
+
+static short ResolveSyncedSavedAssetType(id pl, NSManagedObjectContext *moc, NSManagedObject *asset, NSPredicate **outCamRollPred) {
+    NSPredicate *camRollPred = FindFetchingAlbumPredicate(pl, moc, 1600);
+    NSPredicate *photoLibPred = FindFetchingAlbumPredicate(pl, moc, 1605);
+    if (outCamRollPred) {
+        *outCamRollPred = camRollPred;
+    }
+
+    PhotosHelperLog([NSString stringWithFormat:@"Predicates: cameraRoll(1600)=[%@] photoLib(1605)=[%@]",
+                     camRollPred ? camRollPred.predicateFormat : @"nil",
+                     photoLibPred ? photoLibPred.predicateFormat : @"nil"]);
+
+    short candidates[8];
+    int candCount = 0;
+
+    // Tier 1: Query PLManagedAsset class methods for authoritative iOS version constant
+    Class maClass = NSClassFromString(@"PLManagedAsset");
+    if (maClass) {
+        NSArray *selNames = @[
+            @"savedAssetTypeForSyncedAssets",
+            @"savedAssetTypeForPhotoLibrary",
+            @"savedAssetTypeForITunesSyncedAssets"
+        ];
+        for (NSString *sn in selNames) {
+            SEL s = NSSelectorFromString(sn);
+            if ([maClass respondsToSelector:s]) {
+                short v = ((short (*)(id, SEL))[maClass methodForSelector:s])(maClass, s);
+                PhotosHelperLog([NSString stringWithFormat:@"PLManagedAsset +%@ => %d", sn, (int)v]);
+                if (v != 3 && v != 256 && candCount < 8) {
+                    candidates[candCount++] = v;
+                }
+            }
+        }
+    }
+
+    // Tier 2: Probe standard non-Camera-Roll candidate values (0 = iTunes synced on iOS 7)
+    short defaults[4] = { 0, 1, 2, 7 };
+    for (int i = 0; i < 4; i++) {
+        BOOL exists = NO;
+        for (int j = 0; j < candCount; j++) {
+            if (candidates[j] == defaults[i]) {
+                exists = YES;
+                break;
+            }
+        }
+        if (!exists && candCount < 8) {
+            candidates[candCount++] = defaults[i];
+        }
+    }
+
+    BOOL canEvalCam = IsSafeInMemoryPredicate(camRollPred);
+    BOOL canEvalLib = IsSafeInMemoryPredicate(photoLibPred);
+    SEL isStreamSel = NSSelectorFromString(@"isPhotoStreamPhoto");
+    SEL isCloudSel = NSSelectorFromString(@"isCloudSharedAsset");
+
+    short bestFallback = -1;
+    for (int i = 0; i < candCount; i++) {
+        short c = candidates[i];
+        SetAssetSavedTypeValue(asset, c);
+
+        BOOL isStream = [asset respondsToSelector:isStreamSel]
+            ? ((BOOL (*)(id, SEL))[asset methodForSelector:isStreamSel])(asset, isStreamSel)
+            : NO;
+        BOOL isCloud = [asset respondsToSelector:isCloudSel]
+            ? ((BOOL (*)(id, SEL))[asset methodForSelector:isCloudSel])(asset, isCloudSel)
+            : NO;
+        BOOL inCamRoll = canEvalCam ? [camRollPred evaluateWithObject:asset] : NO;
+        BOOL inPhotoLib = canEvalLib ? [photoLibPred evaluateWithObject:asset] : NO;
+
+        PhotosHelperLog([NSString stringWithFormat:@"Probe savedAssetType=%d: inCamRoll=%@ inPhotoLib=%@ isStream=%@ isCloud=%@",
+                         (int)c,
+                         canEvalCam ? (inCamRoll ? @"YES" : @"NO") : @"?",
+                         canEvalLib ? (inPhotoLib ? @"YES" : @"NO") : @"?",
+                         isStream ? @"YES" : @"NO",
+                         isCloud ? @"YES" : @"NO"]);
+
+        if (!isStream && !isCloud && (!canEvalCam || !inCamRoll)) {
+            if (canEvalLib && inPhotoLib) {
+                return c;
+            }
+            if (bestFallback < 0) {
+                bestFallback = c;
+            }
+        }
+    }
+
+    if (bestFallback >= 0) {
+        return bestFallback;
+    }
+    return (short)0;
+}
+
+static BOOL VerifyAssetExcludedFromCameraRoll(NSManagedObjectContext *moc, NSManagedObject *asset, NSPredicate *camRollPred) {
+    if (!moc || !asset || !camRollPred) return NO;
+    NSFetchRequest *req = [[NSFetchRequest alloc] init];
+    req.entity = asset.entity;
+    req.predicate = [NSCompoundPredicate andPredicateWithSubpredicates:@[
+        camRollPred,
+        [NSPredicate predicateWithFormat:@"SELF == %@", asset]
+    ]];
+    NSError *err = nil;
+    NSUInteger count = [moc countForFetchRequest:req error:&err];
+    if (err || count == NSNotFound) {
+        if (IsSafeInMemoryPredicate(camRollPred)) {
+            return ![camRollPred evaluateWithObject:asset];
+        }
+        return NO;
+    }
+    return (count == 0);
 }
 
 static void MutateAlbumListMembership(NSManagedObject *listMo, NSManagedObject *album, BOOL removeInstead) {
@@ -293,7 +494,6 @@ static NSDictionary *HandleMoveOp(NSString *reqId, NSDictionary *req) {
 
     SEL insertKindSel = NSSelectorFromString(@"insertNewAlbumWithKind:title:intoLibrary:");
     SEL insertSyncedSel = NSSelectorFromString(@"insertNewSyncedAlbumWithTitle:intoLibrary:");
-    SEL setSavedTypeSel = NSSelectorFromString(@"setSavedAssetType:");
     SEL addAssetSel = NSSelectorFromString(@"addAsset:");
     SEL updateCountSel = NSSelectorFromString(@"updateCachedCount");
     SEL cameraRollSel = NSSelectorFromString(@"cameraRollAlbum");
@@ -303,6 +503,7 @@ static NSDictionary *HandleMoveOp(NSString *reqId, NSDictionary *req) {
 
     __block BOOL moved = NO;
     __block short afterSavedType = -1;
+    __block BOOL camRollExcluded = NO;
     __block NSString *lastReason = @"asset not found";
 
     for (int attempt = 0; attempt < 5; attempt++) {
@@ -388,15 +589,15 @@ static NSDictionary *HandleMoveOp(NSString *reqId, NSDictionary *req) {
 
             AttachAlbumToAllRootLists(pl, moc, syncedAlbum, NO);
 
-            // Reclassify asset out of Camera Roll (3 -> 2: synced asset)
-            if ([asset respondsToSelector:setSavedTypeSel]) {
-                ((void (*)(id, SEL, short))[asset methodForSelector:setSavedTypeSel])(asset, setSavedTypeSel, (short)2);
-            } else if (assetAttrs[@"savedAssetType"]) {
-                [asset setValue:@((short)2) forKey:@"savedAssetType"];
-            } else {
-                attemptReason = @"savedAssetType attribute/setter missing on asset";
+            if (!assetAttrs[@"savedAssetType"]) {
+                attemptReason = @"savedAssetType attribute missing on asset";
                 return;
             }
+
+            NSPredicate *camRollPred = nil;
+            short chosenType = ResolveSyncedSavedAssetType(pl, moc, asset, &camRollPred);
+            SetAssetSavedTypeValue(asset, chosenType);
+            PhotosHelperLog([NSString stringWithFormat:@"Selected synced savedAssetType=%d for '%@'", (int)chosenType, albumName]);
 
             // Remove asset from Camera Roll (kind=1600) or same-named regular album (kind=2)
             if (asset.entity.relationshipsByName[@"albums"]) {
@@ -476,12 +677,15 @@ static NSDictionary *HandleMoveOp(NSString *reqId, NSDictionary *req) {
                 saveOk = [moc save:&saveErr];
             }
             if (saveOk && !saveErr) {
-                id afterObj = assetAttrs[@"savedAssetType"] ? [asset valueForKey:@"savedAssetType"] : nil;
+                id afterObj = [asset valueForKey:@"savedAssetType"];
                 afterSavedType = [afterObj respondsToSelector:@selector(shortValue)] ? [afterObj shortValue] : -1;
-                if (afterSavedType == 2) {
+                camRollExcluded = camRollPred ? VerifyAssetExcludedFromCameraRoll(moc, asset, camRollPred)
+                                              : (afterSavedType != 3 && afterSavedType != 256);
+                if (afterSavedType == chosenType && (!camRollPred || camRollExcluded)) {
                     attemptOk = YES;
                 } else {
-                    attemptReason = [NSString stringWithFormat:@"post-save savedAssetType=%d (expected 2)", (int)afterSavedType];
+                    attemptReason = [NSString stringWithFormat:@"post-save verification failed: savedAssetType=%d (expected %d) camRollExcluded=%@",
+                                     (int)afterSavedType, (int)chosenType, camRollExcluded ? @"YES" : @"NO"];
                 }
             } else {
                 attemptReason = saveErr
@@ -505,13 +709,14 @@ static NSDictionary *HandleMoveOp(NSString *reqId, NSDictionary *req) {
     }
 
     if (moved) {
-        PhotosHelperLog([NSString stringWithFormat:@"Moved asset %@ -> synced album '%@' (savedAssetType=%d)",
-                         assetUrlStr, albumName, (int)afterSavedType]);
+        PhotosHelperLog([NSString stringWithFormat:@"Moved asset %@ -> synced album '%@' (savedAssetType=%d, camRollExcluded=%@)",
+                         assetUrlStr, albumName, (int)afterSavedType, camRollExcluded ? @"YES" : @"NO"]);
         return @{
             @"id": reqId,
             @"ok": @YES,
             @"album": albumName,
-            @"savedAssetType": @(afterSavedType)
+            @"savedAssetType": @(afterSavedType),
+            @"camRollExcluded": @(camRollExcluded)
         };
     }
 
@@ -690,10 +895,12 @@ static NSDictionary *HandleDeleteOp(NSString *reqId, NSDictionary *req) {
             if (![obj isKindOfClass:[NSManagedObject class]]) continue;
             NSManagedObject *asset = (NSManagedObject *)obj;
             NSDictionary *aAttrs = asset.entity.attributesByName;
-            // Safety guard: ONLY delete synced assets (savedAssetType == 2), never Camera Roll (3)
+            // Safety guard: NEVER delete Camera Roll assets (savedAssetType 3 or 256)
             if (!aAttrs[@"savedAssetType"]) continue;
             id savedTypeVal = [asset valueForKey:@"savedAssetType"];
-            if (![savedTypeVal respondsToSelector:@selector(intValue)] || [savedTypeVal intValue] != 2) {
+            if (![savedTypeVal respondsToSelector:@selector(intValue)]) continue;
+            int st = [savedTypeVal intValue];
+            if (st == 3 || st == 256) {
                 continue;
             }
             [syncedAssetsToDelete addObject:asset];
@@ -808,33 +1015,401 @@ static void HandlePhotosIpcRequest(void) {
         resp = @{@"id": reqId, @"ok": @NO, @"error": [NSString stringWithFormat:@"Unknown op: %@", op]};
     }
 
-    [[NSFileManager defaultManager] createDirectoryAtPath:kBaseDirPath
-                              withIntermediateDirectories:YES
-                                               attributes:nil
-                                                    error:nil];
+    EnsureIpcDir();
     [resp writeToFile:kRespPlistPath atomically:YES];
     notify_post(kNotifyPhotosResp);
 }
 
+// --- MobileSlideShow (Photos.app) Deep-Link Navigation (Zero UIKit Static Linkage) ---
+
+static NSManagedObject *FindAlbumByTitleForNavigation(NSString *albumName) {
+    if (!albumName || albumName.length == 0) return nil;
+    id pl = GetPhotoLibraryInstance();
+    if (!pl) return nil;
+    SEL mocSel = NSSelectorFromString(@"managedObjectContext");
+    if (![pl respondsToSelector:mocSel]) return nil;
+    NSManagedObjectContext *moc = ((id (*)(id, SEL))[pl methodForSelector:mocSel])(pl, mocSel);
+    if (!moc || ![moc isKindOfClass:[NSManagedObjectContext class]]) return nil;
+
+    NSEntityDescription *albumEnt = FindAlbumEntity(moc);
+    if (!albumEnt) return nil;
+
+    // Prefer independent synced album (kind=1550) first
+    NSFetchRequest *req1 = [[NSFetchRequest alloc] init];
+    req1.entity = albumEnt;
+    req1.fetchLimit = 1;
+    req1.predicate = [NSPredicate predicateWithFormat:@"kind == %d AND title == %@", 1550, albumName];
+    NSError *err1 = nil;
+    NSArray *res1 = [moc executeFetchRequest:req1 error:&err1];
+    if (!err1 && res1.count > 0 && [res1[0] isKindOfClass:[NSManagedObject class]]) {
+        return (NSManagedObject *)res1[0];
+    }
+
+    // Fallback to any album matching title
+    NSFetchRequest *req2 = [[NSFetchRequest alloc] init];
+    req2.entity = albumEnt;
+    req2.fetchLimit = 1;
+    req2.predicate = [NSPredicate predicateWithFormat:@"title == %@", albumName];
+    NSError *err2 = nil;
+    NSArray *res2 = [moc executeFetchRequest:req2 error:&err2];
+    if (!err2 && res2.count > 0 && [res2[0] isKindOfClass:[NSManagedObject class]]) {
+        return (NSManagedObject *)res2[0];
+    }
+    return nil;
+}
+
+static id FindKeyWindowRootViewController(void) {
+    Class appClass = objc_getClass("UIApplication");
+    if (!appClass) return nil;
+    SEL sharedSel = NSSelectorFromString(@"sharedApplication");
+    if (![appClass respondsToSelector:sharedSel]) return nil;
+    id app = ((id (*)(id, SEL))[appClass methodForSelector:sharedSel])(appClass, sharedSel);
+    if (!app) return nil;
+
+    id window = nil;
+    SEL keyWinSel = NSSelectorFromString(@"keyWindow");
+    if ([app respondsToSelector:keyWinSel]) {
+        window = ((id (*)(id, SEL))[app methodForSelector:keyWinSel])(app, keyWinSel);
+    }
+    if (!window) {
+        SEL winsSel = NSSelectorFromString(@"windows");
+        if ([app respondsToSelector:winsSel]) {
+            NSArray *wins = ((id (*)(id, SEL))[app methodForSelector:winsSel])(app, winsSel);
+            if ([wins isKindOfClass:[NSArray class]] && wins.count > 0) {
+                window = wins[0];
+            }
+        }
+    }
+    if (!window) return nil;
+
+    SEL rootSel = NSSelectorFromString(@"rootViewController");
+    if ([window respondsToSelector:rootSel]) {
+        return ((id (*)(id, SEL))[window methodForSelector:rootSel])(window, rootSel);
+    }
+    return nil;
+}
+
+static id FindChildControllerMatching(id vc, BOOL (^predicate)(id candidate)) {
+    if (!vc || !predicate) return nil;
+    if (predicate(vc)) return vc;
+
+    SEL vcsSel = NSSelectorFromString(@"viewControllers");
+    if ([vc respondsToSelector:vcsSel]) {
+        NSArray *list = ((id (*)(id, SEL))[vc methodForSelector:vcsSel])(vc, vcsSel);
+        if ([list isKindOfClass:[NSArray class]]) {
+            for (id child in list) {
+                id found = FindChildControllerMatching(child, predicate);
+                if (found) return found;
+            }
+        }
+    }
+
+    SEL childSel = NSSelectorFromString(@"childViewControllers");
+    if ([vc respondsToSelector:childSel]) {
+        NSArray *list = ((id (*)(id, SEL))[vc methodForSelector:childSel])(vc, childSel);
+        if ([list isKindOfClass:[NSArray class]]) {
+            for (id child in list) {
+                id found = FindChildControllerMatching(child, predicate);
+                if (found) return found;
+            }
+        }
+    }
+
+    return nil;
+}
+
+static BOOL NavigateToPendingAlbumAttempt(NSString *albumName) {
+    if (!albumName || albumName.length == 0) return NO;
+
+    NSManagedObject *album = FindAlbumByTitleForNavigation(albumName);
+    if (!album) {
+        PhotosHelperLog([NSString stringWithFormat:@"Deep-link album not found yet: '%@'", albumName]);
+        return NO;
+    }
+
+    id rootVC = FindKeyWindowRootViewController();
+    if (!rootVC) {
+        PhotosHelperLog(@"Deep-link rootViewController unavailable yet");
+        return NO;
+    }
+
+    // Path 1: Direct PUTabbedLibraryViewController API if present
+    SEL navAlbumSel = NSSelectorFromString(@"navigateToAlbum:animated:completion:");
+    if ([rootVC respondsToSelector:navAlbumSel]) {
+        ((void (*)(id, SEL, id, BOOL, id))[rootVC methodForSelector:navAlbumSel])(rootVC, navAlbumSel, album, YES, nil);
+        PhotosHelperLog([NSString stringWithFormat:@"Deep-linked via navigateToAlbum:animated:completion: -> '%@'", albumName]);
+        return YES;
+    }
+
+    // Path 2: Select Albums tab (UITabBarController / UINavigationController) and push album
+    SEL vcsSel = NSSelectorFromString(@"viewControllers");
+    SEL setSelIdxSel = NSSelectorFromString(@"setSelectedIndex:");
+    SEL popRootSel = NSSelectorFromString(@"popToRootViewControllerAnimated:");
+    SEL pushAlbumSel = NSSelectorFromString(@"pushAlbum:animated:");
+    SEL newGridSel = NSSelectorFromString(@"newGridViewControllerForAlbum:");
+    SEL pushVCSel = NSSelectorFromString(@"pushViewController:animated:");
+    SEL specSel = NSSelectorFromString(@"spec");
+    SEL gridSpecSel = NSSelectorFromString(@"gridViewControllerSpec");
+    SEL setAlbumSel = NSSelectorFromString(@"setAlbum:");
+
+    Class albumListClass = objc_getClass("PUAlbumListViewController");
+    Class absAlbumListClass = objc_getClass("PUAbstractAlbumListViewController");
+    Class navClass = objc_getClass("UINavigationController");
+
+    BOOL (^isAlbumListVC)(id) = ^BOOL(id c) {
+        if (!c) return NO;
+        if (albumListClass && [c isKindOfClass:albumListClass]) return YES;
+        if (absAlbumListClass && [c isKindOfClass:absAlbumListClass]) return YES;
+        if ([c respondsToSelector:pushAlbumSel] || [c respondsToSelector:newGridSel]) return YES;
+        return NO;
+    };
+
+    id tabVC = FindChildControllerMatching(rootVC, ^BOOL(id c) {
+        return [c respondsToSelector:setSelIdxSel] && [c respondsToSelector:vcsSel];
+    });
+
+    id targetNav = nil;
+    id albumListVC = nil;
+    if (tabVC) {
+        NSArray *tabs = ((id (*)(id, SEL))[tabVC methodForSelector:vcsSel])(tabVC, vcsSel);
+        if ([tabs isKindOfClass:[NSArray class]]) {
+            for (NSUInteger i = 0; i < tabs.count; i++) {
+                id tab = tabs[i];
+                id foundList = FindChildControllerMatching(tab, isAlbumListVC);
+                if (foundList) {
+                    albumListVC = foundList;
+                    targetNav = (navClass && [tab isKindOfClass:navClass]) ? tab : nil;
+                    ((void (*)(id, SEL, NSUInteger))[tabVC methodForSelector:setSelIdxSel])(tabVC, setSelIdxSel, i);
+                    break;
+                }
+            }
+        }
+    }
+
+    if (!albumListVC) {
+        albumListVC = FindChildControllerMatching(rootVC, isAlbumListVC);
+    }
+    if (!targetNav && albumListVC) {
+        SEL navPropSel = NSSelectorFromString(@"navigationController");
+        if ([albumListVC respondsToSelector:navPropSel]) {
+            targetNav = ((id (*)(id, SEL))[albumListVC methodForSelector:navPropSel])(albumListVC, navPropSel);
+        }
+    }
+
+    if (targetNav && [targetNav respondsToSelector:popRootSel]) {
+        ((id (*)(id, SEL, BOOL))[targetNav methodForSelector:popRootSel])(targetNav, popRootSel, NO);
+    }
+
+    if (albumListVC && [albumListVC respondsToSelector:pushAlbumSel]) {
+        ((void (*)(id, SEL, id, BOOL))[albumListVC methodForSelector:pushAlbumSel])(albumListVC, pushAlbumSel, album, YES);
+        PhotosHelperLog([NSString stringWithFormat:@"Deep-linked via pushAlbum:animated: -> '%@'", albumName]);
+        return YES;
+    }
+
+    if (albumListVC && targetNav && [albumListVC respondsToSelector:newGridSel] && [targetNav respondsToSelector:pushVCSel]) {
+        id gridVC = ((id (*)(id, SEL, id))[albumListVC methodForSelector:newGridSel])(albumListVC, newGridSel, album);
+        if (gridVC) {
+            ((void (*)(id, SEL, id, BOOL))[targetNav methodForSelector:pushVCSel])(targetNav, pushVCSel, gridVC, YES);
+            PhotosHelperLog([NSString stringWithFormat:@"Deep-linked via newGridViewControllerForAlbum: -> '%@'", albumName]);
+            return YES;
+        }
+    }
+
+    // Path 3: Construct PUPhotosAlbumViewController with gridViewControllerSpec
+    Class gridClass = objc_getClass("PUPhotosAlbumViewController");
+    if (gridClass && targetNav && [targetNav respondsToSelector:pushVCSel]) {
+        id gridSpec = nil;
+        if (albumListVC && [albumListVC respondsToSelector:specSel]) {
+            id listSpec = ((id (*)(id, SEL))[albumListVC methodForSelector:specSel])(albumListVC, specSel);
+            if (listSpec && [listSpec respondsToSelector:gridSpecSel]) {
+                gridSpec = ((id (*)(id, SEL))[listSpec methodForSelector:gridSpecSel])(listSpec, gridSpecSel);
+            }
+        }
+        SEL initSpecSel = NSSelectorFromString(@"initWithSpec:");
+        id gridVC = nil;
+        if (gridSpec && [gridClass instancesRespondToSelector:initSpecSel]) {
+            gridVC = ((id (*)(id, SEL, id))[gridClass instanceMethodForSelector:initSpecSel])(
+                [gridClass alloc], initSpecSel, gridSpec);
+        }
+        if (!gridVC) {
+            gridVC = [[gridClass alloc] init];
+        }
+        if (gridVC && [gridVC respondsToSelector:setAlbumSel]) {
+            ((void (*)(id, SEL, id))[gridVC methodForSelector:setAlbumSel])(gridVC, setAlbumSel, album);
+            ((void (*)(id, SEL, id, BOOL))[targetNav methodForSelector:pushVCSel])(targetNav, pushVCSel, gridVC, YES);
+            PhotosHelperLog([NSString stringWithFormat:@"Deep-linked via PUPhotosAlbumViewController -> '%@'", albumName]);
+            return YES;
+        }
+    }
+
+    PhotosHelperLog([NSString stringWithFormat:@"Deep-link navigation failed for '%@' (albumListVC=%@ targetNav=%@)",
+                     albumName, albumListVC ? @"yes" : @"no", targetNav ? @"yes" : @"no"]);
+    return NO;
+}
+
+static void SchedulePendingAlbumNavigation(void) {
+    NSString *target = gPendingTargetAlbumName;
+    if (!target || target.length == 0) return;
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!gPendingTargetAlbumName || ![gPendingTargetAlbumName isEqualToString:target]) return;
+        if (NavigateToPendingAlbumAttempt(target)) {
+            gPendingTargetAlbumName = nil;
+            return;
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!gPendingTargetAlbumName || ![gPendingTargetAlbumName isEqualToString:target]) return;
+            if (NavigateToPendingAlbumAttempt(target)) {
+                gPendingTargetAlbumName = nil;
+                return;
+            }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (!gPendingTargetAlbumName || ![gPendingTargetAlbumName isEqualToString:target]) return;
+                if (NavigateToPendingAlbumAttempt(target)) {
+                    gPendingTargetAlbumName = nil;
+                }
+            });
+        });
+    });
+}
+
+static BOOL HandlePhotosDeepLinkURL(id urlObj) {
+    if (!urlObj || ![urlObj isKindOfClass:[NSURL class]]) return NO;
+    NSURL *url = (NSURL *)urlObj;
+    NSString *scheme = [url.scheme lowercaseString] ?: @"";
+    if (![scheme isEqualToString:@"photos-redirect"]) return NO;
+
+    NSString *albumName = ParseQueryParam(url.query ?: @"", @"transferAlbum");
+    albumName = [albumName stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (albumName.length == 0) return NO;
+
+    gPendingTargetAlbumName = [albumName copy];
+    PhotosHelperLog([NSString stringWithFormat:@"Received deep-link for album '%@'", gPendingTargetAlbumName]);
+    SchedulePendingAlbumNavigation();
+    return YES;
+}
+
+static BOOL hook_PhotosApp_openURLSourceAnnotation(id self, SEL _cmd, id app, id url, id sourceApp, id annotation) {
+    if (HandlePhotosDeepLinkURL(url)) {
+        return YES;
+    }
+    return orig_PhotosApp_openURLSourceAnnotation
+        ? orig_PhotosApp_openURLSourceAnnotation(self, _cmd, app, url, sourceApp, annotation)
+        : NO;
+}
+
+static BOOL hook_PhotosApp_handleOpenURL(id self, SEL _cmd, id app, id url) {
+    if (HandlePhotosDeepLinkURL(url)) {
+        return YES;
+    }
+    return orig_PhotosApp_handleOpenURL
+        ? orig_PhotosApp_handleOpenURL(self, _cmd, app, url)
+        : NO;
+}
+
+static BOOL hook_PhotosApp_didFinishLaunchingWithOptions(id self, SEL _cmd, id app, id launchOptions) {
+    BOOL res = orig_PhotosApp_didFinishLaunchingWithOptions
+        ? orig_PhotosApp_didFinishLaunchingWithOptions(self, _cmd, app, launchOptions)
+        : YES;
+    if ([launchOptions isKindOfClass:[NSDictionary class]]) {
+        id launchUrl = ((NSDictionary *)launchOptions)[@"UIApplicationLaunchOptionsURLKey"];
+        if (launchUrl) {
+            HandlePhotosDeepLinkURL(launchUrl);
+        }
+    }
+    return res;
+}
+
+static void hook_PhotosApp_applicationOpenURL(id self, SEL _cmd, id url) {
+    if (HandlePhotosDeepLinkURL(url)) {
+        return;
+    }
+    if (orig_PhotosApp_applicationOpenURL) {
+        orig_PhotosApp_applicationOpenURL(self, _cmd, url);
+    }
+}
+
+static void hook_PhotosApp_didBecomeActive(id self, SEL _cmd, id app) {
+    if (orig_PhotosApp_didBecomeActive) {
+        orig_PhotosApp_didBecomeActive(self, _cmd, app);
+    }
+    if (gPendingTargetAlbumName && gPendingTargetAlbumName.length > 0) {
+        SchedulePendingAlbumNavigation();
+    }
+}
+
+static void InstallPhotosAppDeepLinkHooks(void) {
+    NSArray *candidateClasses = @[@"PLPhotosApplication", @"PhotosApplication"];
+    NSMutableSet *hooked = [NSMutableSet set];
+
+    SEL openUrlSel = NSSelectorFromString(@"application:openURL:sourceApplication:annotation:");
+    SEL handleUrlSel = NSSelectorFromString(@"application:handleOpenURL:");
+    SEL finishLaunchSel = NSSelectorFromString(@"application:didFinishLaunchingWithOptions:");
+    SEL appOpenUrlSel = NSSelectorFromString(@"applicationOpenURL:");
+    SEL activeSel = NSSelectorFromString(@"applicationDidBecomeActive:");
+
+    for (NSString *clsName in candidateClasses) {
+        Class cls = objc_getClass([clsName UTF8String]);
+        if (!cls || [hooked containsObject:NSStringFromClass(cls)]) continue;
+        [hooked addObject:NSStringFromClass(cls)];
+
+        if (class_getInstanceMethod(cls, openUrlSel)) {
+            if (!orig_PhotosApp_openURLSourceAnnotation) {
+                MSHookMessageEx(cls, openUrlSel, (IMP)hook_PhotosApp_openURLSourceAnnotation, (IMP *)&orig_PhotosApp_openURLSourceAnnotation);
+            }
+        }
+        if (class_getInstanceMethod(cls, handleUrlSel)) {
+            if (!orig_PhotosApp_handleOpenURL) {
+                MSHookMessageEx(cls, handleUrlSel, (IMP)hook_PhotosApp_handleOpenURL, (IMP *)&orig_PhotosApp_handleOpenURL);
+            }
+        }
+        if (class_getInstanceMethod(cls, finishLaunchSel)) {
+            if (!orig_PhotosApp_didFinishLaunchingWithOptions) {
+                MSHookMessageEx(cls, finishLaunchSel, (IMP)hook_PhotosApp_didFinishLaunchingWithOptions, (IMP *)&orig_PhotosApp_didFinishLaunchingWithOptions);
+            }
+        }
+        if (class_getInstanceMethod(cls, appOpenUrlSel)) {
+            if (!orig_PhotosApp_applicationOpenURL) {
+                MSHookMessageEx(cls, appOpenUrlSel, (IMP)hook_PhotosApp_applicationOpenURL, (IMP *)&orig_PhotosApp_applicationOpenURL);
+            }
+        }
+        if (class_getInstanceMethod(cls, activeSel)) {
+            if (!orig_PhotosApp_didBecomeActive) {
+                MSHookMessageEx(cls, activeSel, (IMP)hook_PhotosApp_didBecomeActive, (IMP *)&orig_PhotosApp_didBecomeActive);
+            }
+        }
+    }
+    PhotosHelperLog(@"Installed MobileSlideShow deep-link hooks");
+}
+
 __attribute__((constructor))
 static void TransferPhotosInit(void) {
-    NSString *procName = [[NSProcessInfo processInfo] processName];
-    if (!procName || ![procName isEqualToString:@"assetsd"]) {
+    NSString *procName = [[NSProcessInfo processInfo] processName] ?: @"";
+    NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
+
+    if ([procName isEqualToString:@"assetsd"] || [bundleId isEqualToString:@"com.apple.assetsd"]) {
+        gHelperTag = @"PhotosHelper";
+        EnsureIpcDir();
+        if (notify_register_check(kNotifyPhotosActive, &gPhotosActiveToken) == NOTIFY_STATUS_OK) {
+            notify_set_state(gPhotosActiveToken, 1);
+            notify_post(kNotifyPhotosActive);
+        }
+
+        gPhotosIpcQueue = dispatch_queue_create("com.local.transfer.photos.ipc", DISPATCH_QUEUE_SERIAL);
+        notify_register_dispatch(kNotifyPhotosReq, &gPhotosReqWatchToken, gPhotosIpcQueue, ^(int token) {
+            (void)token;
+            @autoreleasepool {
+                HandlePhotosIpcRequest();
+            }
+        });
+
+        PhotosHelperLog(@"Loaded inside assetsd (sandbox IPC ready at /var/mobile/Media/PhotoData/TransferIPC)");
         return;
     }
 
-    if (notify_register_check(kNotifyPhotosActive, &gPhotosActiveToken) == NOTIFY_STATUS_OK) {
-        notify_set_state(gPhotosActiveToken, 1);
-        notify_post(kNotifyPhotosActive);
+    if ([procName isEqualToString:@"MobileSlideShow"] || [bundleId isEqualToString:@"com.apple.mobileslideshow"]) {
+        gHelperTag = @"PhotosDeepLink";
+        InstallPhotosAppDeepLinkHooks();
+        return;
     }
-
-    gPhotosIpcQueue = dispatch_queue_create("com.local.transfer.photos.ipc", DISPATCH_QUEUE_SERIAL);
-    notify_register_dispatch(kNotifyPhotosReq, &gPhotosReqWatchToken, gPhotosIpcQueue, ^(int token) {
-        (void)token;
-        @autoreleasepool {
-            HandlePhotosIpcRequest();
-        }
-    });
-
-    PhotosHelperLog(@"Loaded inside assetsd (IPC ready)");
 }

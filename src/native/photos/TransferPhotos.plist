@@ -4,9 +4,17 @@
 <dict>
 	<key>Filter</key>
 	<dict>
+		<key>Mode</key>
+		<string>Any</string>
+		<key>Bundles</key>
+		<array>
+			<string>com.apple.assetsd</string>
+			<string>com.apple.mobileslideshow</string>
+		</array>
 		<key>Executables</key>
 		<array>
 			<string>assetsd</string>
+			<string>MobileSlideShow</string>
 		</array>
 	</dict>
 </dict>
