@@ -346,7 +346,7 @@ function testIos7MediaLibraryRouting(sampleDir: string): void {
     assert.equal(videosCalls[1].fileName, 'clip.mov');
     assert.equal(photosCalls.length, 2, 'Standalone videos must not go to Photos.app');
 
-    // 4. Folder video -> Photos custom album first; if Photos rejects, falls back to Videos.app
+    // 4. Folder video -> Photos.app independent album strictly; must NOT divert to Videos.app
     const fvRes = httpHandler!({
       method: 'POST',
       url: `/api/upload?name=v1.mp4&folder=${encodeURIComponent('京都旅行')}&append=0&final=1`,
@@ -364,7 +364,7 @@ function testIos7MediaLibraryRouting(sampleDir: string): void {
     assert.equal(photosCalls[2].isVideo, true);
 
     rejectPhotosVideo = true;
-    const fvFallbackRes = httpHandler!({
+    const fvRejectRes = httpHandler!({
       method: 'POST',
       url: `/api/upload?name=v2.mov&folder=${encodeURIComponent('京都旅行')}&append=0&final=1`,
       path: '/api/upload',
@@ -374,10 +374,8 @@ function testIos7MediaLibraryRouting(sampleDir: string): void {
       bodyBase64: Buffer.from('folder-vid-2').toString('base64'),
       remoteAddress: '192.168.1.10'
     });
-    assert.equal(fvFallbackRes.status, 200);
-    assert.equal(JSON.parse(fvFallbackRes.bodyText).target, 'videos');
-    assert.equal(videosCalls.length, 3);
-    assert.equal(videosCalls[2].album, '京都旅行');
+    assert.equal(fvRejectRes.status, 500, 'Folder video must NOT fall back to Videos.app');
+    assert.equal(videosCalls.length, 2, 'Videos.app must only receive standalone videos');
 
     // 5. Plain file -> direct write to DCIM, no Photos/Videos bridge calls
     const plainRes = httpHandler!({
@@ -394,7 +392,7 @@ function testIos7MediaLibraryRouting(sampleDir: string): void {
     assert.equal(JSON.parse(plainRes.bodyText).target, 'file');
     assert.equal(fs.readFileSync(path.join(sampleDir, 'readme_upload.txt'), 'utf8'), 'plain-content');
     assert.equal(photosCalls.length, 4);
-    assert.equal(videosCalls.length, 3);
+    assert.equal(videosCalls.length, 2);
     fs.unlinkSync(path.join(sampleDir, 'readme_upload.txt'));
 
     // 6. POST /api/mkdir creates directory AND triggers Photos album creation

@@ -3,6 +3,7 @@
 #import <AssetsLibrary/AssetsLibrary.h>
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
+#import <CoreData/CoreData.h>
 #include <notify.h>
 #include <dlfcn.h>
 #include <dirent.h>
@@ -377,6 +378,17 @@ static BOOL IsSpringBoardTweakActive(void) {
     return (st == NOTIFY_STATUS_OK && active != 0);
 }
 
+static BOOL IsBulletinPluginActive(void) {
+    int tok = NOTIFY_TOKEN_INVALID;
+    if (notify_register_check("com.local.jsc.bbplugin", &tok) != NOTIFY_STATUS_OK) {
+        return NO;
+    }
+    uint64_t active = 0;
+    uint32_t st = notify_get_state(tok, &active);
+    notify_cancel(tok);
+    return (st == NOTIFY_STATUS_OK && active != 0);
+}
+
 static NSString *NormalizeLocalhostUrl(NSString *rawUrl) {
     int port = 8787;
     if (rawUrl && rawUrl.length > 0) {
@@ -596,6 +608,228 @@ static NSDictionary *CreatePhotoAlbumSync(NSString *albumName) {
     return @{@"ok": @NO, @"album": albumName, @"error": msg};
 }
 
+static NSString *ParseQueryParam(NSString *query, NSString *key);
+
+static BOOL MoveSavedAssetToSyncedAlbumSync(NSURL *savedAssetUrl, NSString *albumName) {
+    if (!savedAssetUrl || !albumName || albumName.length == 0) {
+        return NO;
+    }
+
+    dlopen("/System/Library/PrivateFrameworks/PhotoLibraryServices.framework/PhotoLibraryServices", RTLD_LAZY);
+    Class plClass = NSClassFromString(@"PLPhotoLibrary");
+    Class albumClass = NSClassFromString(@"PLManagedAlbum");
+    Class genericAlbumClass = NSClassFromString(@"PLGenericAlbum");
+    Class albumListClass = NSClassFromString(@"PLManagedAlbumList");
+    if (!plClass) {
+        AppendLog(@"MoveSavedAssetToSyncedAlbumSync: PLPhotoLibrary class unavailable");
+        return NO;
+    }
+
+    SEL sharedSel = NSSelectorFromString(@"sharedPhotoLibrary");
+    if (![plClass respondsToSelector:sharedSel]) {
+        AppendLog(@"MoveSavedAssetToSyncedAlbumSync: sharedPhotoLibrary selector missing");
+        return NO;
+    }
+    id pl = ((id (*)(id, SEL))[plClass methodForSelector:sharedSel])(plClass, sharedSel);
+    SEL txSel = NSSelectorFromString(@"performTransactionAndWait:");
+    SEL mocSel = NSSelectorFromString(@"managedObjectContext");
+    if (!pl || ![pl respondsToSelector:txSel] || ![pl respondsToSelector:mocSel]) {
+        AppendLog(@"MoveSavedAssetToSyncedAlbumSync: PLPhotoLibrary transaction/moc unavailable");
+        return NO;
+    }
+
+    NSString *uuidStr = ParseQueryParam(savedAssetUrl.query ?: @"", @"id");
+    SEL photoFromUrlSel = NSSelectorFromString(@"photoFromAssetURL:");
+    SEL insertKindSel = NSSelectorFromString(@"insertNewAlbumWithKind:title:intoLibrary:");
+    SEL insertSyncedSel = NSSelectorFromString(@"insertNewSyncedAlbumWithTitle:intoLibrary:");
+    SEL setSavedTypeSel = NSSelectorFromString(@"setSavedAssetType:");
+    SEL addAssetSel = NSSelectorFromString(@"addAsset:");
+    SEL updateCountSel = NSSelectorFromString(@"updateCachedCount");
+    SEL allAlbumsSel = NSSelectorFromString(@"allAlbumsInPhotoLibrary:");
+    SEL albumListSel = NSSelectorFromString(@"albumListInPhotoLibrary:");
+
+    __block BOOL moved = NO;
+    __block NSString *lastReason = @"asset not found";
+
+    for (int attempt = 0; attempt < 4; attempt++) {
+        __block BOOL attemptOk = NO;
+        __block NSString *attemptReason = @"asset not found";
+
+        void (^txBlock)(void) = ^{
+            NSManagedObjectContext *moc = ((id (*)(id, SEL))[pl methodForSelector:mocSel])(pl, mocSel);
+            if (!moc || ![moc isKindOfClass:[NSManagedObjectContext class]]) {
+                attemptReason = @"managedObjectContext is nil";
+                return;
+            }
+
+            NSManagedObject *asset = nil;
+            if ([pl respondsToSelector:photoFromUrlSel]) {
+                id foundObj = ((id (*)(id, SEL, id))[pl methodForSelector:photoFromUrlSel])(pl, photoFromUrlSel, savedAssetUrl);
+                if ([foundObj isKindOfClass:[NSManagedObject class]]) {
+                    asset = (NSManagedObject *)foundObj;
+                }
+            }
+
+            if (!asset && uuidStr.length > 0) {
+                NSArray *assetEntityCandidates = @[@"Asset", @"GenericAsset", @"ManagedAsset"];
+                for (NSString *entName in assetEntityCandidates) {
+                    NSEntityDescription *ent = [NSEntityDescription entityForName:entName inManagedObjectContext:moc];
+                    if (!ent || !ent.attributesByName[@"uuid"]) continue;
+                    NSFetchRequest *req = [[NSFetchRequest alloc] init];
+                    req.entity = ent;
+                    req.fetchLimit = 1;
+                    req.predicate = [NSPredicate predicateWithFormat:@"uuid == %@", uuidStr];
+                    NSError *fetchErr = nil;
+                    NSArray *res = [moc executeFetchRequest:req error:&fetchErr];
+                    if (!fetchErr && res.count > 0 && [res[0] isKindOfClass:[NSManagedObject class]]) {
+                        asset = (NSManagedObject *)res[0];
+                        break;
+                    }
+                }
+            }
+
+            if (!asset) {
+                attemptReason = [NSString stringWithFormat:@"asset not indexed yet (uuid=%@)", uuidStr ?: @"-"];
+                return;
+            }
+
+            NSManagedObject *syncedAlbum = nil;
+            NSEntityDescription *albumEnt = nil;
+            for (NSString *entName in @[@"Album", @"GenericAlbum"]) {
+                NSEntityDescription *ent = [NSEntityDescription entityForName:entName inManagedObjectContext:moc];
+                if (ent && ent.attributesByName[@"kind"] && ent.attributesByName[@"title"]) {
+                    albumEnt = ent;
+                    break;
+                }
+            }
+
+            if (albumEnt) {
+                NSFetchRequest *albumReq = [[NSFetchRequest alloc] init];
+                albumReq.entity = albumEnt;
+                albumReq.fetchLimit = 1;
+                albumReq.predicate = [NSPredicate predicateWithFormat:@"kind == %d AND title == %@", 1550, albumName];
+                NSError *albumFetchErr = nil;
+                NSArray *albums = [moc executeFetchRequest:albumReq error:&albumFetchErr];
+                if (!albumFetchErr && albums.count > 0 && [albums[0] isKindOfClass:[NSManagedObject class]]) {
+                    syncedAlbum = (NSManagedObject *)albums[0];
+                }
+            }
+
+            if (!syncedAlbum) {
+                if (genericAlbumClass && [genericAlbumClass respondsToSelector:insertKindSel]) {
+                    id created = ((id (*)(id, SEL, int, id, id))[genericAlbumClass methodForSelector:insertKindSel])(
+                        genericAlbumClass, insertKindSel, 1550, albumName, pl);
+                    if ([created isKindOfClass:[NSManagedObject class]]) {
+                        syncedAlbum = (NSManagedObject *)created;
+                    }
+                }
+                if (!syncedAlbum && albumClass && [albumClass respondsToSelector:insertKindSel]) {
+                    id created = ((id (*)(id, SEL, int, id, id))[albumClass methodForSelector:insertKindSel])(
+                        albumClass, insertKindSel, 1550, albumName, pl);
+                    if ([created isKindOfClass:[NSManagedObject class]]) {
+                        syncedAlbum = (NSManagedObject *)created;
+                    }
+                }
+                if (!syncedAlbum && albumClass && [albumClass respondsToSelector:insertSyncedSel]) {
+                    id created = ((id (*)(id, SEL, id, id))[albumClass methodForSelector:insertSyncedSel])(
+                        albumClass, insertSyncedSel, albumName, pl);
+                    if ([created isKindOfClass:[NSManagedObject class]]) {
+                        syncedAlbum = (NSManagedObject *)created;
+                    }
+                }
+                if (!syncedAlbum && albumEnt) {
+                    NSManagedObject *created = [NSEntityDescription insertNewObjectForEntityForName:albumEnt.name inManagedObjectContext:moc];
+                    if (created) {
+                        NSDictionary *attrs = albumEnt.attributesByName;
+                        if (attrs[@"kind"]) [created setValue:@(1550) forKey:@"kind"];
+                        if (attrs[@"title"]) [created setValue:albumName forKey:@"title"];
+                        if (attrs[@"uuid"]) [created setValue:[[NSUUID UUID] UUIDString] forKey:@"uuid"];
+                        syncedAlbum = created;
+                    }
+                }
+            }
+
+            if (!syncedAlbum) {
+                attemptReason = @"could not find or create synced album (kind=1550)";
+                return;
+            }
+
+            // Ensure album is attached to PLManagedAlbumList if applicable
+            if (albumListClass) {
+                id listObj = nil;
+                if ([albumListClass respondsToSelector:allAlbumsSel]) {
+                    listObj = ((id (*)(id, SEL, id))[albumListClass methodForSelector:allAlbumsSel])(albumListClass, allAlbumsSel, pl);
+                }
+                if (!listObj && [albumListClass respondsToSelector:albumListSel]) {
+                    listObj = ((id (*)(id, SEL, id))[albumListClass methodForSelector:albumListSel])(albumListClass, albumListSel, pl);
+                }
+                if ([listObj isKindOfClass:[NSManagedObject class]]) {
+                    NSManagedObject *listMo = (NSManagedObject *)listObj;
+                    if (listMo.entity.relationshipsByName[@"albums"]) {
+                        NSMutableOrderedSet *listAlbums = [listMo mutableOrderedSetValueForKey:@"albums"];
+                        if (listAlbums && ![listAlbums containsObject:syncedAlbum]) {
+                            [listAlbums addObject:syncedAlbum];
+                        }
+                    }
+                }
+            }
+
+            // Reclassify asset out of Camera Roll (3 -> 2: synced asset)
+            if ([asset respondsToSelector:setSavedTypeSel]) {
+                ((void (*)(id, SEL, short))[asset methodForSelector:setSavedTypeSel])(asset, setSavedTypeSel, (short)2);
+            } else if (asset.entity.attributesByName[@"savedAssetType"]) {
+                [asset setValue:@(2) forKey:@"savedAssetType"];
+            } else {
+                attemptReason = @"savedAssetType attribute/setter missing on asset";
+                return;
+            }
+
+            if ([syncedAlbum respondsToSelector:addAssetSel]) {
+                ((void (*)(id, SEL, id))[syncedAlbum methodForSelector:addAssetSel])(syncedAlbum, addAssetSel, asset);
+            } else if (syncedAlbum.entity.relationshipsByName[@"assets"]) {
+                NSMutableOrderedSet *assetsSet = [syncedAlbum mutableOrderedSetValueForKey:@"assets"];
+                if (assetsSet && ![assetsSet containsObject:asset]) {
+                    [assetsSet addObject:asset];
+                }
+            } else {
+                attemptReason = @"addAsset:/assets relationship missing on synced album";
+                return;
+            }
+
+            if ([syncedAlbum respondsToSelector:updateCountSel]) {
+                ((void (*)(id, SEL))[syncedAlbum methodForSelector:updateCountSel])(syncedAlbum, updateCountSel);
+            }
+
+            NSError *saveErr = nil;
+            if ([moc save:&saveErr] && !saveErr) {
+                attemptOk = YES;
+            } else {
+                attemptReason = saveErr ? [NSString stringWithFormat:@"CoreData save error (%@:%ld): %@", saveErr.domain, (long)saveErr.code, saveErr.localizedDescription ?: @""]
+                                        : @"CoreData save returned NO";
+            }
+        };
+
+        ((void (*)(id, SEL, id))[pl methodForSelector:txSel])(pl, txSel, txBlock);
+        if (attemptOk) {
+            moved = YES;
+            break;
+        }
+        lastReason = attemptReason;
+        if (attempt + 1 < 4) {
+            usleep(150000);
+        }
+    }
+
+    if (moved) {
+        AppendLog([NSString stringWithFormat:@"Moved asset %@ to independent synced album '%@' (kind=1550, savedAssetType=2)",
+                   savedAssetUrl.absoluteString ?: @"", albumName]);
+    } else {
+        AppendLog([NSString stringWithFormat:@"Warning: failed to move asset %@ to synced album '%@': %@; falling back to regular album",
+                   savedAssetUrl.absoluteString ?: @"", albumName, lastReason]);
+    }
+    return moved;
+}
+
 static NSDictionary *SaveMediaToPhotosAppSync(NSString *filePath, NSString *albumName, BOOL isVideo) {
     if (!filePath || filePath.length == 0) {
         return @{@"ok": @NO, @"error": @"Missing staged file path"};
@@ -626,12 +860,8 @@ static NSDictionary *SaveMediaToPhotosAppSync(NSString *filePath, NSString *albu
             dispatch_semaphore_signal(compatSem);
         }];
         dispatch_semaphore_wait(compatSem, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
-        if (!compatible) {
-            dispatch_semaphore_signal(lock);
-            NSString *msg = [NSString stringWithFormat:@"Video not compatible with iOS 7 Photos app: %@", [filePath lastPathComponent]];
-            AppendLog(msg);
-            return @{@"ok": @NO, @"error": msg};
-        }
+        AppendLog([NSString stringWithFormat:@"Photos video compatibility check for '%@': %@",
+                   [filePath lastPathComponent], compatible ? @"YES" : @"NO (still attempting import)"]);
     }
 
     NSURL *savedAssetUrl = nil;
@@ -689,51 +919,54 @@ static NSDictionary *SaveMediaToPhotosAppSync(NSString *filePath, NSString *albu
 
     NSString *cleanAlbum = albumName ? [albumName stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
     if (cleanAlbum.length > 0) {
-        NSError *albumErr = nil;
-        ALAssetsGroup *targetGroup = EnsureEditableAlbumSync(worker, cleanAlbum, &albumErr);
-        if (targetGroup) {
-            ALAsset *loadedAsset = nil;
-            for (int tryIdx = 0; tryIdx < 4; tryIdx++) {
-                __block ALAsset *a = nil;
-                __block NSError *aErr = nil;
-                dispatch_semaphore_t assetSem = dispatch_semaphore_create(0);
-                [worker performAsync:^(ALAssetsLibrary *lib, NSMutableDictionary *albumCache) {
-                    (void)albumCache;
-                    [lib assetForURL:savedAssetUrl resultBlock:^(ALAsset *asset) {
-                        a = asset;
-                        dispatch_semaphore_signal(assetSem);
-                    } failureBlock:^(NSError *error) {
-                        aErr = error;
-                        dispatch_semaphore_signal(assetSem);
+        BOOL movedToSynced = MoveSavedAssetToSyncedAlbumSync(savedAssetUrl, cleanAlbum);
+        if (!movedToSynced) {
+            NSError *albumErr = nil;
+            ALAssetsGroup *targetGroup = EnsureEditableAlbumSync(worker, cleanAlbum, &albumErr);
+            if (targetGroup) {
+                ALAsset *loadedAsset = nil;
+                for (int tryIdx = 0; tryIdx < 4; tryIdx++) {
+                    __block ALAsset *a = nil;
+                    __block NSError *aErr = nil;
+                    dispatch_semaphore_t assetSem = dispatch_semaphore_create(0);
+                    [worker performAsync:^(ALAssetsLibrary *lib, NSMutableDictionary *albumCache) {
+                        (void)albumCache;
+                        [lib assetForURL:savedAssetUrl resultBlock:^(ALAsset *asset) {
+                            a = asset;
+                            dispatch_semaphore_signal(assetSem);
+                        } failureBlock:^(NSError *error) {
+                            aErr = error;
+                            dispatch_semaphore_signal(assetSem);
+                        }];
                     }];
-                }];
-                dispatch_semaphore_wait(assetSem, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
-                if (a) {
-                    loadedAsset = a;
-                    break;
+                    dispatch_semaphore_wait(assetSem, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
+                    if (a) {
+                        loadedAsset = a;
+                        break;
+                    }
+                    if (aErr) {
+                        albumErr = aErr;
+                    }
+                    usleep(150000);
                 }
-                if (aErr) {
-                    albumErr = aErr;
-                }
-                usleep(150000);
-            }
 
-            if (loadedAsset) {
-                __block BOOL added = NO;
-                dispatch_semaphore_t addSem = dispatch_semaphore_create(0);
-                [worker performAsync:^(ALAssetsLibrary *lib, NSMutableDictionary *albumCache) {
-                    (void)lib;
-                    (void)albumCache;
-                    added = [targetGroup addAsset:loadedAsset];
-                    dispatch_semaphore_signal(addSem);
-                }];
-                dispatch_semaphore_wait(addSem, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
-                AppendLog([NSString stringWithFormat:@"Added asset %@ to Photos album '%@' (ok=%@)", savedAssetUrl.absoluteString, cleanAlbum, added ? @"YES" : @"NO"]);
+                if (loadedAsset) {
+                    __block BOOL added = NO;
+                    dispatch_semaphore_t addSem = dispatch_semaphore_create(0);
+                    [worker performAsync:^(ALAssetsLibrary *lib, NSMutableDictionary *albumCache) {
+                        (void)lib;
+                        (void)albumCache;
+                        added = [targetGroup addAsset:loadedAsset];
+                        dispatch_semaphore_signal(addSem);
+                    }];
+                    dispatch_semaphore_wait(addSem, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
+                    AppendLog([NSString stringWithFormat:@"Added asset %@ to Photos album '%@' (ok=%@)", savedAssetUrl.absoluteString, cleanAlbum, added ? @"YES" : @"NO"]);
+                } else {
+                    AppendLog([NSString stringWithFormat:@"Warning: asset %@ saved to Camera Roll but could not load ALAsset for album '%@': %@", savedAssetUrl.absoluteString, cleanAlbum, albumErr.localizedDescription ?: @"nil"]);
+                }
             } else {
-                AppendLog([NSString stringWithFormat:@"Warning: asset %@ saved to Camera Roll but could not load ALAsset for album '%@': %@", savedAssetUrl.absoluteString, cleanAlbum, albumErr.localizedDescription ?: @"nil"]);
+                AppendLog([NSString stringWithFormat:@"Warning: asset saved to Camera Roll, album '%@' unavailable: %@", cleanAlbum, albumErr.localizedDescription ?: @"unknown"]);
             }
-        } else {
-            AppendLog([NSString stringWithFormat:@"Warning: asset saved to Camera Roll, album '%@' unavailable: %@", cleanAlbum, albumErr.localizedDescription ?: @"unknown"]);
         }
     }
 
@@ -948,7 +1181,7 @@ static BOOL TriggerSystemUploadNotification(NSString *title, NSString *message) 
     if (safeMsg.length == 0) return NO;
 
     AppendLog([NSString stringWithFormat:@"Upload complete notification: %@ - %@", safeTitle, safeMsg]);
-    if (IsSpringBoardTweakActive()) {
+    if (IsBulletinPluginActive() || IsSpringBoardTweakActive()) {
         EnsureBaseDir();
         NSDictionary *payload = @{
             @"title": safeTitle,

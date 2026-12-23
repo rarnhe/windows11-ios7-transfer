@@ -142,6 +142,11 @@ if [ ! -f "$tweak_bin" ]; then
   tweak_bin=$(find .theos/obj -maxdepth 3 -type f -name "TransferToggle.dylib" ! -path "*.dSYM*" | sort | sed -n '1p')
 fi
 
+bulletin_bundle=".theos/obj/TransferBulletin.bundle"
+if [ ! -f "$bulletin_bundle/TransferBulletin" ]; then
+  bulletin_bundle=$(find .theos/obj -maxdepth 3 -type d -name "TransferBulletin.bundle" ! -path "*.dSYM*" | sort | sed -n '1p')
+fi
+
 if [ -z "$app" ] || [ ! -f "$app/Transfer" ]; then
   echo "Error: compiled Transfer.app/Transfer binary not found" >&2
   exit 1
@@ -157,7 +162,12 @@ if [ -z "$tweak_bin" ] || [ ! -f "$tweak_bin" ]; then
   exit 1
 fi
 
-# Stage daemon + tweak deployment bundle inside $work (never create subdirectories inside $project/dist!)
+if [ -z "$bulletin_bundle" ] || [ ! -f "$bulletin_bundle/TransferBulletin" ]; then
+  echo "Error: compiled TransferBulletin.bundle/TransferBulletin binary not found" >&2
+  exit 1
+fi
+
+# Stage daemon + tweak + BulletinBoard plugin deployment bundle inside $work (never create subdirectories inside $project/dist!)
 daemon_stage="$work/daemon-stage"
 mkdir -p "$daemon_stage"
 
@@ -175,6 +185,15 @@ ldid -S "$daemon_stage/TransferToggle.dylib"
 
 cp "$work/tweak/TransferToggle.plist" "$daemon_stage/TransferToggle.plist"
 chmod 0644 "$daemon_stage/TransferToggle.plist"
+
+cp -R "$bulletin_bundle" "$daemon_stage/TransferBulletin.bundle"
+rm -rf "$daemon_stage/TransferBulletin.bundle"/*.dSYM
+if [ -f "$work/bulletin/Resources/Info.plist" ] && [ ! -f "$daemon_stage/TransferBulletin.bundle/Info.plist" ]; then
+  cp "$work/bulletin/Resources/Info.plist" "$daemon_stage/TransferBulletin.bundle/Info.plist"
+fi
+chmod 0755 "$daemon_stage/TransferBulletin.bundle" "$daemon_stage/TransferBulletin.bundle/TransferBulletin"
+chmod 0644 "$daemon_stage/TransferBulletin.bundle/Info.plist"
+ldid -S "$daemon_stage/TransferBulletin.bundle/TransferBulletin"
 
 cp "$work/com.local.jscdaemon.plist" "$daemon_stage/com.local.jscdaemon.plist"
 chmod 0644 "$daemon_stage/com.local.jscdaemon.plist"
@@ -194,13 +213,13 @@ elif [ -f "$DIR/../Transfer" ]; then
   APP_SRC=$(CDPATH= cd -- "$DIR/.." && pwd)
 fi
 
-echo "[1/6] Installing /usr/local/bin/jsc_daemon..."
+echo "[1/7] Installing /usr/local/bin/jsc_daemon..."
 mkdir -p /usr/local/bin
 cp "$DIR/jsc_daemon" /usr/local/bin/jsc_daemon
 chown root:wheel /usr/local/bin/jsc_daemon 2>/dev/null || true
 chmod 0755 /usr/local/bin/jsc_daemon
 
-echo "[2/6] Installing /var/mobile/JSCTools/main.js..."
+echo "[2/7] Installing /var/mobile/JSCTools/main.js..."
 mkdir -p /var/mobile/JSCTools /var/mobile/JSCTools/inbox /var/mobile/JSCTools/video_queue
 cp "$DIR/main.js" /var/mobile/JSCTools/main.js
 if [ ! -f /var/mobile/JSCTools/.state ]; then
@@ -216,14 +235,14 @@ if command -v sqlite3 >/dev/null 2>&1 && [ -f /var/mobile/Library/TCC/TCC.db ]; 
 fi
 
 if [ -d "$APP_SRC" ] && [ "$APP_SRC" != "/Applications/Transfer.app" ]; then
-  echo "[3/6] Installing /Applications/Transfer.app..."
+  echo "[3/7] Installing /Applications/Transfer.app..."
   rm -rf /Applications/Transfer.app
   cp -R "$APP_SRC" /Applications/Transfer.app
   chown -R root:wheel /Applications/Transfer.app 2>/dev/null || true
   chmod 0755 /Applications/Transfer.app /Applications/Transfer.app/Transfer
 fi
 
-echo "[4/6] Installing SpringBoard tweak into /Library/MobileSubstrate/DynamicLibraries..."
+echo "[4/7] Installing SpringBoard tweak into /Library/MobileSubstrate/DynamicLibraries..."
 mkdir -p /Library/MobileSubstrate/DynamicLibraries
 cp "$DIR/TransferToggle.dylib" /Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib
 cp "$DIR/TransferToggle.plist" /Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist
@@ -231,7 +250,15 @@ chown root:wheel /Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib 
 chmod 0755 /Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib
 chmod 0644 /Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist
 
-echo "[5/6] Installing LaunchDaemon /Library/LaunchDaemons/com.local.jscdaemon.plist..."
+echo "[5/7] Installing BulletinBoard plugin into /System/Library/BulletinBoardPlugins..."
+mkdir -p /System/Library/BulletinBoardPlugins
+rm -rf /System/Library/BulletinBoardPlugins/TransferBulletin.bundle
+cp -R "$DIR/TransferBulletin.bundle" /System/Library/BulletinBoardPlugins/TransferBulletin.bundle
+chown -R root:wheel /System/Library/BulletinBoardPlugins/TransferBulletin.bundle 2>/dev/null || true
+chmod 0755 /System/Library/BulletinBoardPlugins/TransferBulletin.bundle /System/Library/BulletinBoardPlugins/TransferBulletin.bundle/TransferBulletin
+chmod 0644 /System/Library/BulletinBoardPlugins/TransferBulletin.bundle/Info.plist
+
+echo "[6/7] Installing LaunchDaemon /Library/LaunchDaemons/com.local.jscdaemon.plist..."
 mkdir -p /Library/LaunchDaemons
 cp "$DIR/com.local.jscdaemon.plist" /Library/LaunchDaemons/com.local.jscdaemon.plist
 chown root:wheel /Library/LaunchDaemons/com.local.jscdaemon.plist 2>/dev/null || true
@@ -240,7 +267,7 @@ chmod 0644 /Library/LaunchDaemons/com.local.jscdaemon.plist
 launchctl unload /Library/LaunchDaemons/com.local.jscdaemon.plist 2>/dev/null || true
 launchctl load -w /Library/LaunchDaemons/com.local.jscdaemon.plist
 
-echo "[6/6] Refreshing SpringBoard icon cache and restarting SpringBoard..."
+echo "[7/7] Refreshing SpringBoard icon cache and restarting SpringBoard..."
 if command -v su >/dev/null 2>&1; then
   su mobile -c uicache 2>/dev/null || uicache 2>/dev/null || true
 else
@@ -248,7 +275,7 @@ else
 fi
 killall -9 SpringBoard 2>/dev/null || true
 
-echo "Transfer.app + jsc_daemon + TransferToggle tweak installed successfully."
+echo "Transfer.app + jsc_daemon + TransferToggle tweak + TransferBulletin plugin installed successfully."
 EOF
 chmod 0755 "$daemon_stage/install.sh"
 
@@ -266,12 +293,17 @@ cp \
   "$daemon_stage/main.js" \
   "$daemon_stage/install.sh" \
   Payload/Transfer.app/daemon/
+cp -R "$daemon_stage/TransferBulletin.bundle" Payload/Transfer.app/daemon/TransferBulletin.bundle
 chmod 0755 \
   Payload/Transfer.app/Transfer \
   Payload/Transfer.app/daemon/jsc_daemon \
   Payload/Transfer.app/daemon/TransferToggle.dylib \
-  Payload/Transfer.app/daemon/install.sh
-chmod 0644 Payload/Transfer.app/daemon/TransferToggle.plist
+  Payload/Transfer.app/daemon/install.sh \
+  Payload/Transfer.app/daemon/TransferBulletin.bundle \
+  Payload/Transfer.app/daemon/TransferBulletin.bundle/TransferBulletin
+chmod 0644 \
+  Payload/Transfer.app/daemon/TransferToggle.plist \
+  Payload/Transfer.app/daemon/TransferBulletin.bundle/Info.plist
 ldid -S Payload/Transfer.app/Transfer
 
 mkdir -p "$project/dist"
@@ -293,6 +325,7 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     "$debroot/usr/local/bin" \
     "$debroot/Library/LaunchDaemons" \
     "$debroot/Library/MobileSubstrate/DynamicLibraries" \
+    "$debroot/System/Library/BulletinBoardPlugins" \
     "$debroot/var/mobile/JSCTools"
 
   cp -R "$app" "$debroot/Applications/Transfer.app"
@@ -302,6 +335,7 @@ if command -v dpkg-deb >/dev/null 2>&1; then
   cp "$daemon_stage/jsc_daemon" "$debroot/usr/local/bin/jsc_daemon"
   cp "$daemon_stage/TransferToggle.dylib" "$debroot/Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib"
   cp "$daemon_stage/TransferToggle.plist" "$debroot/Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist"
+  cp -R "$daemon_stage/TransferBulletin.bundle" "$debroot/System/Library/BulletinBoardPlugins/TransferBulletin.bundle"
   cp "$daemon_stage/com.local.jscdaemon.plist" "$debroot/Library/LaunchDaemons/com.local.jscdaemon.plist"
   cp "$daemon_stage/main.js" "$debroot/var/mobile/JSCTools/main.js"
 
@@ -309,10 +343,13 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     "$debroot/DEBIAN" \
     "$debroot/usr/local/bin/jsc_daemon" \
     "$debroot/Applications/Transfer.app/Transfer" \
-    "$debroot/Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib"
+    "$debroot/Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib" \
+    "$debroot/System/Library/BulletinBoardPlugins/TransferBulletin.bundle" \
+    "$debroot/System/Library/BulletinBoardPlugins/TransferBulletin.bundle/TransferBulletin"
   chmod 0644 \
     "$debroot/Library/LaunchDaemons/com.local.jscdaemon.plist" \
     "$debroot/Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist" \
+    "$debroot/System/Library/BulletinBoardPlugins/TransferBulletin.bundle/Info.plist" \
     "$debroot/var/mobile/JSCTools/main.js"
 
   cat > "$debroot/DEBIAN/control" << 'EOF'
@@ -320,7 +357,7 @@ Package: com.local.transfer
 Name: Transfer (iOS 7 LAN Read/Write Share)
 Version: 1.0.0
 Architecture: iphoneos-arm
-Description: Decoupled iOS 7 SpringBoard toggle tweak and JavaScriptCore LAN photo/file read-write daemon
+Description: Decoupled iOS 7 SpringBoard toggle tweak, native BulletinBoard plugin, and JavaScriptCore LAN photo/file read-write daemon
 Maintainer: windows11-ios7-transfer
 Author: windows11-ios7-transfer
 Section: Utilities
@@ -346,14 +383,17 @@ chown root:wheel \
   /usr/local/bin/jsc_daemon \
   /Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib \
   /Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist 2>/dev/null || true
-chown -R root:wheel /Applications/Transfer.app 2>/dev/null || true
+chown -R root:wheel /Applications/Transfer.app /System/Library/BulletinBoardPlugins/TransferBulletin.bundle 2>/dev/null || true
 chmod 0644 \
   /Library/LaunchDaemons/com.local.jscdaemon.plist \
-  /Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist
+  /Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist \
+  /System/Library/BulletinBoardPlugins/TransferBulletin.bundle/Info.plist
 chmod 0755 \
   /usr/local/bin/jsc_daemon \
   /Applications/Transfer.app/Transfer \
-  /Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib
+  /Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib \
+  /System/Library/BulletinBoardPlugins/TransferBulletin.bundle \
+  /System/Library/BulletinBoardPlugins/TransferBulletin.bundle/TransferBulletin
 launchctl unload /Library/LaunchDaemons/com.local.jscdaemon.plist 2>/dev/null || true
 launchctl load -w /Library/LaunchDaemons/com.local.jscdaemon.plist 2>/dev/null || true
 su mobile -c uicache 2>/dev/null || uicache 2>/dev/null || true

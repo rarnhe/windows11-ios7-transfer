@@ -208,10 +208,6 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
         } else {
           effectiveTarget = 'photos';
           mediaRes = __ios7SaveToPhotos(stagedPath, cleanFolder, true);
-          if ((!mediaRes || !mediaRes.ok) && hasVideos) {
-            effectiveTarget = 'videos';
-            mediaRes = __ios7SaveToVideos(stagedPath, safeName, cleanFolder);
-          }
         }
       } finally {
         if (typeof __ios7DeleteFile === 'function') {

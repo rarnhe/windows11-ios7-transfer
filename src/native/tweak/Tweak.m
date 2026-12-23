@@ -50,8 +50,6 @@ static int gUploadNotifyWatchToken = NOTIFY_TOKEN_INVALID;
 static BOOL gDidInitializeFromDisk = NO;
 static uint64_t gToggleGeneration = 0;
 static CFAbsoluteTime gLastToggleAt = 0;
-static id gBBServer = nil;
-static id gSettingsGateway = nil;
 
 static UIImage *(*orig_SBApplicationIcon_generateIconImage)(id, SEL, int) = NULL;
 static void (*orig_SBApplicationIcon_launchFromLocation)(id, SEL, int) = NULL;
@@ -60,9 +58,6 @@ static id (*orig_SBApplicationIcon_badgeNumberOrString)(id, SEL) = NULL;
 static void (*orig_SBIconController_iconTapped)(id, SEL, id) = NULL;
 static void (*orig_SBIconController_launchIcon)(id, SEL, id) = NULL;
 static void (*orig_SBUIController_activateApplicationAnimated)(id, SEL, id) = NULL;
-static id (*orig_BBServer_init)(id, SEL) = NULL;
-static id (*orig_BBServer_initWithQueue)(id, SEL, id) = NULL;
-static void (*orig_BBServer_publishBulletin)(id, SEL, id, unsigned long long, BOOL) = NULL;
 
 static void TweakAppendLog(NSString *msg) {
     if (!msg) return;
@@ -77,29 +72,15 @@ static void TweakAppendLog(NSString *msg) {
     fclose(fp);
 }
 
-static id hook_BBServer_init(id self, SEL _cmd) {
-    id res = orig_BBServer_init ? orig_BBServer_init(self, _cmd) : self;
-    if (res) {
-        gBBServer = res;
+static BOOL IsBulletinPluginActive(void) {
+    int tok = NOTIFY_TOKEN_INVALID;
+    if (notify_register_check("com.local.jsc.bbplugin", &tok) != NOTIFY_STATUS_OK) {
+        return NO;
     }
-    return res;
-}
-
-static id hook_BBServer_initWithQueue(id self, SEL _cmd, id queue) {
-    id res = orig_BBServer_initWithQueue ? orig_BBServer_initWithQueue(self, _cmd, queue) : self;
-    if (res) {
-        gBBServer = res;
-    }
-    return res;
-}
-
-static void hook_BBServer_publishBulletin(id self, SEL _cmd, id bulletin, unsigned long long destinations, BOOL alwaysToLockScreen) {
-    if (!gBBServer && self) {
-        gBBServer = self;
-    }
-    if (orig_BBServer_publishBulletin) {
-        orig_BBServer_publishBulletin(self, _cmd, bulletin, destinations, alwaysToLockScreen);
-    }
+    uint64_t active = 0;
+    uint32_t st = notify_get_state(tok, &active);
+    notify_cancel(tok);
+    return (st == NOTIFY_STATUS_OK && active != 0);
 }
 
 @interface NSObject (TransferSpringBoardPrivate)
@@ -577,194 +558,10 @@ static void ShowFallbackBannerNotice(NSString *title, NSString *message) {
     });
 }
 
-static void EnsureTransferNotificationSectionEnabled(void) {
-    static BOOL sChecked = NO;
-    if (sChecked) return;
-
-    dlopen("/System/Library/PrivateFrameworks/BulletinBoard.framework/BulletinBoard", RTLD_LAZY);
-    Class gwClass = objc_getClass("BBSettingsGateway");
-    if (!gwClass) return;
-
-    if (!gSettingsGateway) {
-        gSettingsGateway = [[gwClass alloc] init];
-    }
-    if (!gSettingsGateway) return;
-
-    SEL getSel = NSSelectorFromString(@"getSectionInfoWithCompletion:");
-    if (![gSettingsGateway respondsToSelector:getSel]) return;
-
-    sChecked = YES;
-    void (^completion)(NSArray *) = ^(NSArray *sections) {
-        BOOL found = NO;
-        SEL secIdSel = NSSelectorFromString(@"sectionID");
-        if ([sections isKindOfClass:[NSArray class]]) {
-            for (id sec in sections) {
-                if ([sec respondsToSelector:secIdSel]) {
-                    id sid = ((id (*)(id, SEL))[sec methodForSelector:secIdSel])(sec, secIdSel);
-                    if ([sid isKindOfClass:[NSString class]] && [(NSString *)sid isEqualToString:kTransferBundleID]) {
-                        found = YES;
-                        break;
-                    }
-                }
-            }
-        }
-        if (found) {
-            return;
-        }
-
-        Class infoClass = objc_getClass("BBSectionInfo");
-        if (!infoClass) return;
-        id info = nil;
-        SEL defaultInfoSel = NSSelectorFromString(@"defaultSectionInfoForType:");
-        if ([infoClass respondsToSelector:defaultInfoSel]) {
-            info = ((id (*)(id, SEL, NSInteger))[infoClass methodForSelector:defaultInfoSel])(infoClass, defaultInfoSel, 0);
-        }
-        if (!info) {
-            info = [[infoClass alloc] init];
-        }
-        if (!info) return;
-
-        SEL setSectionIDSel = NSSelectorFromString(@"setSectionID:");
-        SEL setDisplayNameSel = NSSelectorFromString(@"setDisplayName:");
-        SEL setShowsNCSel = NSSelectorFromString(@"setShowsInNotificationCenter:");
-        SEL setShowsLSSel = NSSelectorFromString(@"setShowsInLockScreen:");
-        SEL setShowsPreviewSel = NSSelectorFromString(@"setShowsMessagePreview:");
-        SEL setAlertTypeSel = NSSelectorFromString(@"setAlertType:");
-        SEL setPushSettingsSel = NSSelectorFromString(@"setPushSettings:");
-        SEL setNcLimitSel = NSSelectorFromString(@"setNotificationCenterLimit:");
-        SEL setAllowsSel = NSSelectorFromString(@"setAllowsNotifications:");
-        SEL setSuppressSel = NSSelectorFromString(@"setSuppressFromSettings:");
-
-        if ([info respondsToSelector:setSectionIDSel]) {
-            ((void (*)(id, SEL, id))[info methodForSelector:setSectionIDSel])(info, setSectionIDSel, kTransferBundleID);
-        }
-        if ([info respondsToSelector:setDisplayNameSel]) {
-            ((void (*)(id, SEL, id))[info methodForSelector:setDisplayNameSel])(info, setDisplayNameSel, @"Transfer");
-        }
-        if ([info respondsToSelector:setShowsNCSel]) {
-            ((void (*)(id, SEL, BOOL))[info methodForSelector:setShowsNCSel])(info, setShowsNCSel, YES);
-        }
-        if ([info respondsToSelector:setShowsLSSel]) {
-            ((void (*)(id, SEL, BOOL))[info methodForSelector:setShowsLSSel])(info, setShowsLSSel, YES);
-        }
-        if ([info respondsToSelector:setShowsPreviewSel]) {
-            ((void (*)(id, SEL, BOOL))[info methodForSelector:setShowsPreviewSel])(info, setShowsPreviewSel, YES);
-        }
-        if ([info respondsToSelector:setAlertTypeSel]) {
-            ((void (*)(id, SEL, NSUInteger))[info methodForSelector:setAlertTypeSel])(info, setAlertTypeSel, 1);
-        }
-        if ([info respondsToSelector:setPushSettingsSel]) {
-            ((void (*)(id, SEL, NSUInteger))[info methodForSelector:setPushSettingsSel])(info, setPushSettingsSel, 7);
-        }
-        if ([info respondsToSelector:setNcLimitSel]) {
-            ((void (*)(id, SEL, NSUInteger))[info methodForSelector:setNcLimitSel])(info, setNcLimitSel, 10);
-        }
-        if ([info respondsToSelector:setAllowsSel]) {
-            ((void (*)(id, SEL, BOOL))[info methodForSelector:setAllowsSel])(info, setAllowsSel, YES);
-        }
-        if ([info respondsToSelector:setSuppressSel]) {
-            ((void (*)(id, SEL, BOOL))[info methodForSelector:setSuppressSel])(info, setSuppressSel, NO);
-        }
-
-        SEL saveSel = NSSelectorFromString(@"setSectionInfo:forSectionID:");
-        if (gSettingsGateway && [gSettingsGateway respondsToSelector:saveSel]) {
-            ((void (*)(id, SEL, id, id))[gSettingsGateway methodForSelector:saveSel])(gSettingsGateway, saveSel, info, kTransferBundleID);
-            TweakAppendLog(@"Registered Transfer notification section in BBSettingsGateway");
-        }
-    };
-
-    ((void (*)(id, SEL, id))[gSettingsGateway methodForSelector:getSel])(gSettingsGateway, getSel, completion);
-}
-
 static void PresentSystemUploadNotification(NSString *title, NSString *message) {
     NSString *safeTitle = (title && title.length > 0) ? title : @"上传完成";
     NSString *safeMsg = (message && message.length > 0) ? message : @"";
     if (safeMsg.length == 0) return;
-
-    EnsureTransferNotificationSectionEnabled();
-
-    // Primary path: native iOS 7 UILocalNotification via SBApplication (persists in Notification Center)
-    Class appCtrlClass = objc_getClass("SBApplicationController");
-    if (appCtrlClass) {
-        id appCtrl = nil;
-        SEL sharedSel = NSSelectorFromString(@"sharedInstance");
-        if ([appCtrlClass respondsToSelector:sharedSel]) {
-            appCtrl = ((id (*)(id, SEL))[appCtrlClass methodForSelector:sharedSel])(appCtrlClass, sharedSel);
-        }
-        id transferApp = nil;
-        if (appCtrl) {
-            SEL byDisplaySel = NSSelectorFromString(@"applicationWithDisplayIdentifier:");
-            SEL byBundleSel = NSSelectorFromString(@"applicationWithBundleIdentifier:");
-            if ([appCtrl respondsToSelector:byDisplaySel]) {
-                transferApp = ((id (*)(id, SEL, id))[appCtrl methodForSelector:byDisplaySel])(appCtrl, byDisplaySel, kTransferBundleID);
-            }
-            if (!transferApp && [appCtrl respondsToSelector:byBundleSel]) {
-                transferApp = ((id (*)(id, SEL, id))[appCtrl methodForSelector:byBundleSel])(appCtrl, byBundleSel, kTransferBundleID);
-            }
-        }
-
-        if (transferApp) {
-            UILocalNotification *notif = [[UILocalNotification alloc] init];
-            NSString *bodyText = (safeTitle.length > 0 && ![safeMsg hasPrefix:safeTitle])
-                ? [NSString stringWithFormat:@"%@：%@", safeTitle, safeMsg]
-                : safeMsg;
-            notif.alertBody = bodyText;
-            notif.alertAction = @"查看";
-            notif.hasAction = YES;
-            notif.soundName = UILocalNotificationDefaultSoundName;
-            notif.timeZone = [NSTimeZone defaultTimeZone];
-            notif.userInfo = @{
-                @"source": @"com.local.transfer.upload",
-                @"title": safeTitle,
-                @"message": safeMsg
-            };
-
-            SEL presentNowSel = NSSelectorFromString(@"presentLocalNotificationNow:");
-            SEL schedOneSel = NSSelectorFromString(@"scheduleLocalNotification:");
-            SEL schedManySel = NSSelectorFromString(@"scheduleLocalNotifications:");
-            SEL existingSel = NSSelectorFromString(@"scheduledLocalNotifications");
-            SEL fireSel = NSSelectorFromString(@"_fireNotification:");
-
-            if ([transferApp respondsToSelector:presentNowSel]) {
-                ((void (*)(id, SEL, id))[transferApp methodForSelector:presentNowSel])(transferApp, presentNowSel, notif);
-                TweakAppendLog(@"Delivered native UILocalNotification via presentLocalNotificationNow:");
-                return;
-            }
-            if ([transferApp respondsToSelector:schedOneSel]) {
-                notif.fireDate = [NSDate dateWithTimeIntervalSinceNow:0.25];
-                ((void (*)(id, SEL, id))[transferApp methodForSelector:schedOneSel])(transferApp, schedOneSel, notif);
-                TweakAppendLog(@"Delivered native UILocalNotification via scheduleLocalNotification:");
-                return;
-            }
-            if ([transferApp respondsToSelector:schedManySel]) {
-                notif.fireDate = [NSDate dateWithTimeIntervalSinceNow:0.25];
-                NSMutableArray *merged = [NSMutableArray array];
-                NSDate *now = [NSDate date];
-                if ([transferApp respondsToSelector:existingSel]) {
-                    id existingObj = ((id (*)(id, SEL))[transferApp methodForSelector:existingSel])(transferApp, existingSel);
-                    if ([existingObj isKindOfClass:[NSArray class]]) {
-                        for (id entry in (NSArray *)existingObj) {
-                            if ([entry isKindOfClass:[UILocalNotification class]]) {
-                                UILocalNotification *oldNotif = (UILocalNotification *)entry;
-                                if (oldNotif.fireDate && [oldNotif.fireDate compare:now] == NSOrderedDescending) {
-                                    [merged addObject:oldNotif];
-                                }
-                            }
-                        }
-                    }
-                }
-                [merged addObject:notif];
-                ((void (*)(id, SEL, id))[transferApp methodForSelector:schedManySel])(transferApp, schedManySel, merged);
-                TweakAppendLog(@"Delivered native UILocalNotification via scheduleLocalNotifications:");
-                return;
-            }
-            if ([transferApp respondsToSelector:fireSel]) {
-                ((void (*)(id, SEL, id))[transferApp methodForSelector:fireSel])(transferApp, fireSel, notif);
-                TweakAppendLog(@"Delivered native UILocalNotification via _fireNotification:");
-                return;
-            }
-        }
-    }
 
     dlopen("/System/Library/PrivateFrameworks/BulletinBoard.framework/BulletinBoard", RTLD_LAZY);
     Class reqClass = objc_getClass("BBBulletinRequest");
@@ -772,7 +569,7 @@ static void PresentSystemUploadNotification(NSString *title, NSString *message) 
     Class actionClass = objc_getClass("BBAction");
     Class soundClass = objc_getClass("BBSound");
 
-    if (reqClass) {
+    if (reqClass && bannerClass) {
         id req = [[reqClass alloc] init];
         if (req) {
             SEL setTitleSel = NSSelectorFromString(@"setTitle:");
@@ -852,42 +649,30 @@ static void PresentSystemUploadNotification(NSString *title, NSString *message) 
                 }
             }
 
-            // Secondary path: BBServer publishBulletin:destinations:alwaysToLockScreen:
-            SEL pubSel = NSSelectorFromString(@"publishBulletin:destinations:alwaysToLockScreen:");
-            if (gBBServer && [gBBServer respondsToSelector:pubSel]) {
-                ((void (*)(id, SEL, id, unsigned long long, BOOL))[gBBServer methodForSelector:pubSel])(
-                    gBBServer, pubSel, req, 15ULL, YES);
-                TweakAppendLog(@"Delivered bulletin via BBServer");
-                return;
+            id ctrl = nil;
+            SEL sharedIfExistsSel = NSSelectorFromString(@"sharedInstanceIfExists");
+            SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+            if ([bannerClass respondsToSelector:sharedIfExistsSel]) {
+                ctrl = ((id (*)(id, SEL))[bannerClass methodForSelector:sharedIfExistsSel])(bannerClass, sharedIfExistsSel);
+            }
+            if (!ctrl && [bannerClass respondsToSelector:sharedSel]) {
+                ctrl = ((id (*)(id, SEL))[bannerClass methodForSelector:sharedSel])(bannerClass, sharedSel);
             }
 
-            // Tertiary fallback: SBBulletinBannerController
-            if (bannerClass) {
-                id ctrl = nil;
-                SEL sharedIfExistsSel = NSSelectorFromString(@"sharedInstanceIfExists");
-                SEL sharedSel = NSSelectorFromString(@"sharedInstance");
-                if ([bannerClass respondsToSelector:sharedIfExistsSel]) {
-                    ctrl = ((id (*)(id, SEL))[bannerClass methodForSelector:sharedIfExistsSel])(bannerClass, sharedIfExistsSel);
+            if (ctrl) {
+                SEL addSel3 = NSSelectorFromString(@"observer:addBulletin:forFeed:");
+                SEL addSel5 = NSSelectorFromString(@"observer:addBulletin:forFeed:playLightsAndSirens:withReply:");
+                if ([ctrl respondsToSelector:addSel3]) {
+                    ((void (*)(id, SEL, id, id, unsigned long long))[ctrl methodForSelector:addSel3])(ctrl, addSel3, nil, req, 2ULL);
+                    AudioServicesPlaySystemSound(1007);
+                    TweakAppendLog(@"Delivered banner fallback via SBBulletinBannerController (forFeed:)");
+                    return;
                 }
-                if (!ctrl && [bannerClass respondsToSelector:sharedSel]) {
-                    ctrl = ((id (*)(id, SEL))[bannerClass methodForSelector:sharedSel])(bannerClass, sharedSel);
-                }
-
-                if (ctrl) {
-                    SEL addSel3 = NSSelectorFromString(@"observer:addBulletin:forFeed:");
-                    SEL addSel5 = NSSelectorFromString(@"observer:addBulletin:forFeed:playLightsAndSirens:withReply:");
-                    if ([ctrl respondsToSelector:addSel3]) {
-                        ((void (*)(id, SEL, id, id, unsigned long long))[ctrl methodForSelector:addSel3])(ctrl, addSel3, nil, req, 2ULL);
-                        AudioServicesPlaySystemSound(1007);
-                        TweakAppendLog(@"Delivered banner fallback via SBBulletinBannerController (forFeed:)");
-                        return;
-                    }
-                    if ([ctrl respondsToSelector:addSel5]) {
-                        ((void (*)(id, SEL, id, id, unsigned long long, BOOL, id))[ctrl methodForSelector:addSel5])(ctrl, addSel5, nil, req, 2ULL, YES, nil);
-                        AudioServicesPlaySystemSound(1007);
-                        TweakAppendLog(@"Delivered banner fallback via SBBulletinBannerController (playLightsAndSirens:)");
-                        return;
-                    }
+                if ([ctrl respondsToSelector:addSel5]) {
+                    ((void (*)(id, SEL, id, id, unsigned long long, BOOL, id))[ctrl methodForSelector:addSel5])(ctrl, addSel5, nil, req, 2ULL, YES, nil);
+                    AudioServicesPlaySystemSound(1007);
+                    TweakAppendLog(@"Delivered banner fallback via SBBulletinBannerController (playLightsAndSirens:)");
+                    return;
                 }
             }
         }
@@ -926,6 +711,10 @@ static void TransferToggleInit(void) {
 
     notify_register_dispatch(kNotifyUploadComplete, &gUploadNotifyWatchToken, dispatch_get_main_queue(), ^(int token) {
         (void)token;
+        // Let TransferBulletin.bundle exclusively consume .notify.plist when active
+        if (IsBulletinPluginActive()) {
+            return;
+        }
         NSDictionary *payload = [NSDictionary dictionaryWithContentsOfFile:kNotifyPlistPath];
         unlink([kNotifyPlistPath UTF8String]);
         if (!payload || ![payload isKindOfClass:[NSDictionary class]]) return;
@@ -1004,40 +793,4 @@ static void TransferToggleInit(void) {
             );
         }
     }
-
-    dlopen("/System/Library/PrivateFrameworks/BulletinBoard.framework/BulletinBoard", RTLD_LAZY);
-    Class bbServerClass = objc_getClass("BBServer");
-    if (bbServerClass) {
-        SEL initSel = NSSelectorFromString(@"init");
-        if (class_getInstanceMethod(bbServerClass, initSel)) {
-            MSHookMessageEx(
-                bbServerClass,
-                initSel,
-                (IMP)hook_BBServer_init,
-                (IMP *)&orig_BBServer_init
-            );
-        }
-        SEL initQueueSel = NSSelectorFromString(@"initWithQueue:");
-        if (class_getInstanceMethod(bbServerClass, initQueueSel)) {
-            MSHookMessageEx(
-                bbServerClass,
-                initQueueSel,
-                (IMP)hook_BBServer_initWithQueue,
-                (IMP *)&orig_BBServer_initWithQueue
-            );
-        }
-        SEL pubSel = NSSelectorFromString(@"publishBulletin:destinations:alwaysToLockScreen:");
-        if (class_getInstanceMethod(bbServerClass, pubSel)) {
-            MSHookMessageEx(
-                bbServerClass,
-                pubSel,
-                (IMP)hook_BBServer_publishBulletin,
-                (IMP *)&orig_BBServer_publishBulletin
-            );
-        }
-    }
-
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        EnsureTransferNotificationSectionEnabled();
-    });
 }

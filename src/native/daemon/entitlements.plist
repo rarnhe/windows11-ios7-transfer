@@ -8,6 +8,10 @@
   </array>
   <key>com.apple.photos.library.access</key>
   <true/>
+  <key>com.apple.assetsd.changehub</key>
+  <true/>
+  <key>com.apple.PhotoLibraryServices.access</key>
+  <true/>
   <key>com.apple.itunesstored.private</key>
   <true/>
   <key>com.apple.springboard.openurlinbackground</key>
