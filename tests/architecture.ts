@@ -220,8 +220,37 @@ function testClassicJScriptCompilerAndSharedCodecs(): void {
     'assets/index.html lightbox must open in-page fullscreen with floating controls hidden'
   );
   assert(
-    indexHtml.includes('edgeTop') && indexHtml.includes('edgeBottom') && indexHtml.includes('sideZone'),
-    'assets/index.html lightbox must support edge-only reveal and Scheme B side page turn'
+    indexHtml.includes('inCenterX && inCenterY') &&
+      !indexHtml.includes('edgeTop') &&
+      !indexHtml.includes('edgeBottom') &&
+      !indexHtml.includes('sideZone') &&
+      !indexHtml.includes('id="play"') &&
+      !indexHtml.includes('id="btn-slideshow"'),
+    'assets/index.html lightbox must toggle bars on center tap and remove edge-only reveal, side page turn, and slideshow button'
+  );
+  assert(
+    indexHtml.includes('id="stage-info-btn"') &&
+      indexHtml.includes('id="stage-info-pop"') &&
+      indexHtml.includes('renderStageInfo'),
+    'assets/index.html lightbox must show image info popover from top-right button'
+  );
+  assert(
+    indexHtml.includes('id="stage-save"') &&
+      indexHtml.includes('id="stage-strip"') &&
+      indexHtml.includes('id="stage-del"') &&
+      indexHtml.includes('renderStageStrip') &&
+      indexHtml.includes('strip-slot is-empty') &&
+      indexHtml.includes('is-current'),
+    'assets/index.html bottom bar must place download left, delete right, and symmetric centered thumbnail filmstrip in the middle'
+  );
+  assert(
+    indexHtml.includes('id="resume-bar"') &&
+      indexHtml.includes('id="btn-resume-open"') &&
+      indexHtml.includes('w11_ios7_last_view') &&
+      indexHtml.includes('saveLastViewedItem') &&
+      indexHtml.includes('readLastViewedRecord') &&
+      indexHtml.includes('resumeLastViewed'),
+    'assets/index.html must support localStorage resume-viewing bar'
   );
   assert(indexHtml.includes('orientationchange'), 'assets/index.html must handle orientationchange');
   assert(

@@ -348,21 +348,85 @@ h1{
 .more-wrap{text-align:center;margin-top:16px}
 .footer{margin-top:22px;text-align:center;font-size:13px;color:#6e766f}
 
+/* Resume Viewing Bar (Plan A localStorage + Mode 1 top quick bar) */
+.resume-bar{
+  display:none;
+  margin-bottom:14px;padding:10px 14px;
+  background:#f3f9f5;border:1px solid #b8d8c6;
+  -webkit-border-radius:11px;border-radius:11px;
+  overflow:hidden;
+}
+.resume-bar.is-visible{display:block}
+.resume-info{
+  float:left;max-width:68%;padding:4px 0;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  font-size:13px;color:#1d3b34;
+}
+.resume-tag{
+  display:inline-block;padding:2px 8px;margin-right:8px;
+  background:#1c6b4e;color:#fff;font-size:11px;font-weight:700;
+  -webkit-border-radius:999px;border-radius:999px;
+}
+.resume-name{font-weight:600;color:#17322c}
+.resume-actions{float:right}
+.resume-actions .btn{margin:0 0 0 6px;padding:6px 12px;font-size:12px}
+.tile-card.is-last-viewed{
+  border-color:#2a8c66;
+  -webkit-box-shadow:0 0 0 2px rgba(28,107,78,0.22);
+  box-shadow:0 0 0 2px rgba(28,107,78,0.22);
+}
+.tile-last-badge{
+  position:absolute;top:6px;right:6px;padding:2px 6px;
+  background:rgba(28,107,78,0.92);color:#fff;
+  font-size:11px;line-height:normal;font-weight:700;
+  -webkit-border-radius:5px;border-radius:5px;
+}
+
 /* Lightbox / Preview Stage */
 #stage{
   position:fixed;left:0;right:0;top:0;bottom:0;
   background:#0f1715;color:#fff;z-index:99;display:none;
 }
 #stage-nav{
-  position:absolute;top:0;left:0;right:0;height:54px;z-index:2;
-  background:rgba(15,23,21,0.78);padding:8px 12px;text-align:center;
-  border-bottom:1px solid rgba(255,255,255,0.1);
+  position:absolute;top:0;left:0;right:0;height:54px;z-index:3;
+  background:rgba(15,23,21,0.84);padding:8px 12px;text-align:center;
+  border-bottom:1px solid rgba(255,255,255,0.12);
+  -webkit-box-sizing:border-box;box-sizing:border-box;
 }
-#stage-close{float:left;padding:7px 12px;background:#263733;border:none;color:#fff;-webkit-border-radius:7px;border-radius:7px;cursor:pointer}
+#stage-close{
+  float:left;padding:7px 12px;background:#263733;border:1px solid #3c544e;
+  color:#fff;-webkit-border-radius:7px;border-radius:7px;cursor:pointer;font-size:13px;font-weight:600;
+}
 .stage-right{float:right}
-#stage-save{display:inline-block;padding:7px 12px;background:#1f7a58;color:#fff;-webkit-border-radius:7px;border-radius:7px;font-size:14px;font-weight:600}
-#stage-del{display:inline-block;padding:7px 10px;margin-left:6px;background:#7d2922;border:none;color:#fff;-webkit-border-radius:7px;border-radius:7px;font-size:13px;font-weight:600;cursor:pointer}
-#stage-index{display:inline-block;padding:7px 8px;font-size:14px;max-width:46%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#stage-info-btn{
+  display:inline-block;padding:7px 12px;
+  background:#263733;border:1px solid #3c544e;color:#fff;
+  -webkit-border-radius:7px;border-radius:7px;font-size:13px;font-weight:600;cursor:pointer;
+}
+#stage-info-btn.is-active{background:#1f7a58;border-color:#2d9c72}
+#stage-index{
+  display:inline-block;padding:7px 8px;font-size:14px;max-width:52%;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:top;
+}
+#stage-info-pop{
+  display:none;position:absolute;top:60px;right:12px;width:270px;max-width:86%;z-index:4;
+  padding:12px 14px;background:rgba(15,23,21,0.92);
+  border:1px solid rgba(255,255,255,0.18);
+  -webkit-border-radius:10px;border-radius:10px;
+  color:#edf2ef;text-align:left;font-size:12px;line-height:1.55;
+  -webkit-box-shadow:0 8px 24px rgba(0,0,0,0.45);box-shadow:0 8px 24px rgba(0,0,0,0.45);
+  -webkit-box-sizing:border-box;box-sizing:border-box;
+}
+#stage-info-pop.is-open{display:block}
+.stage-info-title{
+  font-size:13px;font-weight:700;color:#fff;
+  padding-bottom:6px;margin-bottom:6px;
+  border-bottom:1px solid rgba(255,255,255,0.14);
+  word-wrap:break-word;word-break:break-all;
+}
+.stage-info-row{overflow:hidden;margin:3px 0}
+.stage-info-k{float:left;width:68px;color:#9eb5ab}
+.stage-info-v{margin-left:70px;color:#f3f7f5;word-wrap:break-word;word-break:break-all}
 #screen{position:absolute;left:0;right:0;top:0;bottom:0;text-align:center}
 #photo,#video-player{
   position:absolute;left:0;top:0;right:0;bottom:0;margin:auto;
@@ -370,17 +434,58 @@ h1{
 }
 #video-player{display:none;background:#000}
 #control{
-  position:absolute;bottom:0;left:0;right:0;height:68px;z-index:2;
-  padding:14px 10px;text-align:center;
-  background:rgba(15,23,21,0.78);
-  border-top:1px solid rgba(255,255,255,0.1);
+  position:absolute;bottom:0;left:0;right:0;height:78px;z-index:3;
+  background:rgba(15,23,21,0.84);
+  border-top:1px solid rgba(255,255,255,0.12);
+  -webkit-box-sizing:border-box;box-sizing:border-box;
 }
-#control button{
-  min-width:86px;margin:0 5px;padding:9px 14px;
-  background:#283a36;border:1px solid #3c544e;color:#fff;
-  -webkit-border-radius:8px;border-radius:8px;cursor:pointer;
+#stage-save{
+  position:absolute;left:10px;top:50%;margin-top:-19px;
+  width:62px;height:38px;line-height:38px;padding:0;text-align:center;
+  background:#1f7a58;color:#fff;-webkit-border-radius:8px;border-radius:8px;
+  font-size:13px;font-weight:600;text-decoration:none;
+  -webkit-box-sizing:border-box;box-sizing:border-box;
 }
-#stage.clean #stage-nav,#stage.clean #control{display:none}
+#stage-del{
+  position:absolute;right:10px;top:50%;margin-top:-19px;
+  width:62px;height:38px;line-height:36px;padding:0;text-align:center;
+  background:#7d2922;border:1px solid #9e3d35;color:#fff;
+  -webkit-border-radius:8px;border-radius:8px;
+  font-size:13px;font-weight:600;cursor:pointer;
+  -webkit-box-sizing:border-box;box-sizing:border-box;
+}
+#stage-strip{
+  position:absolute;left:78px;right:78px;top:0;bottom:0;
+  overflow:hidden;text-align:center;white-space:nowrap;font-size:0;
+  padding-top:11px;-webkit-box-sizing:border-box;box-sizing:border-box;
+}
+.strip-slot{
+  display:inline-block;vertical-align:middle;
+  width:46px;height:52px;margin:0 3px;padding:0;
+  border:2px solid rgba(255,255,255,0.22);
+  background-color:#1c2926;
+  background-position:center center;
+  background-repeat:no-repeat;
+  -webkit-background-size:cover;background-size:cover;
+  -webkit-border-radius:6px;border-radius:6px;
+  cursor:pointer;opacity:0.58;overflow:hidden;position:relative;
+  -webkit-box-sizing:border-box;box-sizing:border-box;
+}
+.strip-slot.is-current{
+  width:52px;height:56px;
+  border:2px solid #52d1a0;opacity:1;
+  -webkit-box-shadow:0 0 0 2px rgba(82,209,160,0.35);
+  box-shadow:0 0 0 2px rgba(82,209,160,0.35);
+}
+.strip-slot.is-empty{
+  visibility:hidden;pointer-events:none;
+  border-color:transparent;background:transparent;cursor:default;
+}
+.strip-video-tag{
+  display:block;font-size:11px;font-weight:700;color:#d6ebe2;
+  line-height:48px;text-align:center;
+}
+#stage.clean #stage-nav,#stage.clean #control,#stage.clean #stage-info-pop{display:none}
 
 /* Local iPad Album Picker Modal (iOS 7 Safari safe) */
 .album-mask{
@@ -472,7 +577,15 @@ h1{
   .row-left{float:none;width:100%;padding-right:0}
   .row-actions{float:none;text-align:left;margin-top:8px}
   .row-btn{margin-left:0;margin-right:6px}
-  #control button{min-width:72px;padding:8px 10px}
+  .resume-info{float:none;max-width:100%;margin-bottom:8px}
+  .resume-actions{float:none}
+  .resume-actions .btn{margin:0 6px 0 0}
+  #stage-save{left:8px;width:54px;font-size:12px}
+  #stage-del{right:8px;width:54px;font-size:12px}
+  #stage-strip{left:66px;right:66px;padding-top:14px}
+  .strip-slot{width:38px;height:46px;margin:0 2px}
+  .strip-slot.is-current{width:44px;height:50px}
+  .strip-video-tag{line-height:42px}
 }
 </style>
 </head>
@@ -514,7 +627,6 @@ h1{
       <button id="btn-upload-folder" class="btn btn-upload" type="button">上传文件夹</button>
       <button id="btn-synced-albums" class="btn btn-subtle btn-hidden" type="button">独立照片文件夹</button>
       <a id="btn-zip" class="btn btn-hidden" href="album.zip">下载整册 ZIP</a>
-      <button id="btn-slideshow" class="btn btn-subtle btn-hidden" type="button">▶ 幻灯播放</button>
       <button id="btn-refresh" class="btn btn-subtle" type="button">刷新列表</button>
     </div>
 
@@ -566,6 +678,17 @@ h1{
     </div>
   </section>
 
+  <div id="resume-bar" class="resume-bar" role="region" aria-label="续看提示">
+    <div class="resume-info">
+      <span class="resume-tag">上次看到</span>
+      <span id="resume-name" class="resume-name"></span>
+    </div>
+    <div class="resume-actions">
+      <button id="btn-resume-open" class="btn btn-primary" type="button">继续查看</button>
+      <button id="btn-resume-dismiss" class="btn btn-subtle" type="button">忽略</button>
+    </div>
+  </div>
+
   <main>
     <div id="content"></div>
     <div class="more-wrap">
@@ -587,14 +710,14 @@ h1{
     <button id="stage-close" type="button">‹ 返回</button>
     <span id="stage-index"></span>
     <span class="stage-right">
-      <a id="stage-save" href="#">下载</a>
-      <button id="stage-del" type="button">删除</button>
+      <button id="stage-info-btn" type="button" aria-expanded="false">信息</button>
     </span>
   </div>
+  <div id="stage-info-pop" role="region" aria-label="图片信息"></div>
   <div id="control">
-    <button id="prev" type="button">上一项</button>
-    <button id="play" type="button">播放</button>
-    <button id="next" type="button">下一项</button>
+    <a id="stage-save" href="#">下载</a>
+    <div id="stage-strip" aria-label="前后缩略图导航"></div>
+    <button id="stage-del" type="button">删除</button>
   </div>
 </div>
 
@@ -675,7 +798,9 @@ h1{
   var imageRatioCache = {};
 
   var stagePos = 0;
-  var slideTimer = null;
+  var lastViewedRecord = null;
+  var resumeDismissed = false;
+  var stageInfoOpen = false;
   var touchStartX = 0;
   var touchStartY = 0;
   var didSwipe = false;
@@ -1016,7 +1141,7 @@ h1{
         syncedBtn.className = 'btn btn-subtle btn-hidden';
       }
     }
-    el('stage-del').style.display = canWrite ? 'inline-block' : 'none';
+    el('stage-del').style.display = canWrite ? 'block' : 'none';
     updateUploadTargetLabel();
   }
 
@@ -1124,13 +1249,6 @@ h1{
       dlAllBtn.textContent = shownFiles.length ? ('顺序下载全部 (' + shownFiles.length + ')') : '顺序下载全部';
     }
 
-    var slideBtn = el('btn-slideshow');
-    var hasImages = false;
-    for (i = 0; i < previewFiles.length; i++) {
-      if (previewFiles[i].kind === 'image') { hasImages = true; break; }
-    }
-    slideBtn.className = hasImages ? 'btn btn-subtle' : 'btn btn-subtle btn-hidden';
-
     syncTileFrameFromFirstImage();
     renderContent(true);
   }
@@ -1165,7 +1283,8 @@ h1{
     wrap.className = 'tile-wrap';
 
     var card = document.createElement('div');
-    card.className = 'tile-card';
+    var isLastViewed = !!(lastViewedRecord && lastViewedRecord.name === f.name);
+    card.className = isLastViewed ? 'tile-card is-last-viewed' : 'tile-card';
 
     var mediaBtn = document.createElement('button');
     mediaBtn.type = 'button';
@@ -1197,6 +1316,13 @@ h1{
     idx.className = 'tile-index';
     idx.textContent = '#' + (index + 1);
     ratio.appendChild(idx);
+
+    if (isLastViewed) {
+      var lastBadge = document.createElement('span');
+      lastBadge.className = 'tile-last-badge';
+      lastBadge.textContent = '上次看到';
+      ratio.appendChild(lastBadge);
+    }
 
     mediaBtn.appendChild(ratio);
     mediaBtn.onclick = function () {
@@ -2651,6 +2777,7 @@ h1{
             rebuildFolderSelect();
             updateKindTabCounts();
             applyFilter();
+            updateResumeBar();
             if (meta.host === 'ios7') {
               fetchSyncedAlbums(false);
             }
@@ -2666,13 +2793,258 @@ h1{
     }
   }
 
-  // ===== Lightbox Preview =====
-  function stopSlideshow() {
-    if (slideTimer) {
-      clearInterval(slideTimer);
-      slideTimer = null;
+  // ===== Resume Viewing (Plan A localStorage + Mode 1 top bar) =====
+  function getResumeStorageKey() {
+    var pathPart = String((window.location && window.location.pathname) || '/');
+    var titlePart = String(meta.title || '');
+    return 'w11_ios7_last_view::' + pathPart + '::' + titlePart;
+  }
+
+  function readLastViewedRecord() {
+    try {
+      if (!window.localStorage || typeof window.localStorage.getItem !== 'function') {
+        return null;
+      }
+      var raw = window.localStorage.getItem(getResumeStorageKey());
+      if (!raw) { return null; }
+      var parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && parsed.name) {
+        return {
+          name: String(parsed.name),
+          fileName: String(parsed.fileName || parsed.name),
+          folder: String(parsed.folder || ''),
+          kind: String(parsed.kind || 'all'),
+          ts: Number(parsed.ts) || 0
+        };
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function saveLastViewedItem(item) {
+    if (!item || !item.name) { return; }
+    var rec = {
+      name: String(item.name),
+      fileName: String(item.fileName || item.name),
+      folder: activeFolder || '',
+      kind: activeKind || 'all',
+      ts: (new Date()).getTime()
+    };
+    lastViewedRecord = rec;
+    resumeDismissed = false;
+    try {
+      if (window.localStorage && typeof window.localStorage.setItem === 'function') {
+        window.localStorage.setItem(getResumeStorageKey(), JSON.stringify(rec));
+      }
+    } catch (e) {}
+  }
+
+  function findLastViewedFile() {
+    if (!lastViewedRecord || !lastViewedRecord.name) { return null; }
+    var i;
+    for (i = 0; i < allFiles.length; i++) {
+      var f = allFiles[i];
+      if (f.name === lastViewedRecord.name && (f.kind === 'image' || f.kind === 'video')) {
+        return f;
+      }
     }
-    el('play').textContent = '播放';
+    return null;
+  }
+
+  function updateResumeBar() {
+    var bar = el('resume-bar');
+    var nameEl = el('resume-name');
+    if (!bar || !nameEl) { return; }
+    if (!lastViewedRecord) {
+      lastViewedRecord = readLastViewedRecord();
+    }
+    var match = findLastViewedFile();
+    if (match && !resumeDismissed) {
+      var label = match.fileName;
+      if (match.folder && match.folder !== '.') {
+        label = match.folder + ' / ' + label;
+      }
+      nameEl.textContent = label;
+      bar.className = 'resume-bar is-visible';
+    } else {
+      bar.className = 'resume-bar';
+    }
+  }
+
+  function resumeLastViewed() {
+    if (!lastViewedRecord) {
+      lastViewedRecord = readLastViewedRecord();
+    }
+    var match = findLastViewedFile();
+    if (!match) {
+      updateResumeBar();
+      return;
+    }
+    var targetFolder = (match.folder && match.folder !== '.') ? match.folder : '';
+    if (activeFolder && activeFolder !== targetFolder) {
+      activeFolder = targetFolder;
+      if (el('folder-select')) {
+        el('folder-select').value = activeFolder;
+      }
+      updateUploadTargetLabel();
+    }
+    if (activeKind !== 'all' && activeKind !== match.kind) {
+      activeKind = 'all';
+      updateKindTabCounts();
+    }
+    applyFilter();
+    openPreviewById(match.id);
+  }
+
+  // ===== Lightbox Preview, Image Info Popover & Centered Filmstrip =====
+  function pad2(n) {
+    return n < 10 ? ('0' + n) : String(n);
+  }
+
+  function formatDateTime(ms) {
+    var n = Number(ms) || 0;
+    if (n <= 0) { return '未知'; }
+    var d = new Date(n);
+    if (isNaN(d.getTime())) { return '未知'; }
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) +
+      ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+  }
+
+  function formatDuration(sec) {
+    var total = Math.round(Number(sec) || 0);
+    if (total <= 0) { return ''; }
+    var m = Math.floor(total / 60);
+    var s = total % 60;
+    var h = Math.floor(m / 60);
+    m = m % 60;
+    if (h > 0) {
+      return h + ':' + pad2(m) + ':' + pad2(s);
+    }
+    return m + ':' + pad2(s);
+  }
+
+  function appendInfoRow(container, label, value) {
+    var row = document.createElement('div');
+    row.className = 'stage-info-row';
+    var k = document.createElement('span');
+    k.className = 'stage-info-k';
+    k.textContent = label;
+    var v = document.createElement('span');
+    v.className = 'stage-info-v';
+    v.textContent = value;
+    row.appendChild(k);
+    row.appendChild(v);
+    container.appendChild(row);
+  }
+
+  function renderStageInfo() {
+    var pop = el('stage-info-pop');
+    if (!pop) { return; }
+    pop.innerHTML = '';
+    var item = previewFiles[stagePos];
+    if (!item) { return; }
+
+    var title = document.createElement('div');
+    title.className = 'stage-info-title';
+    title.textContent = item.fileName;
+    pop.appendChild(title);
+
+    var resText = '加载中...';
+    var durationText = '';
+    if (item.kind === 'video') {
+      var videoEl = el('video-player');
+      if (videoEl && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+        resText = videoEl.videoWidth + ' × ' + videoEl.videoHeight;
+      } else {
+        resText = '未知';
+      }
+      if (videoEl && typeof videoEl.duration === 'number' && !isNaN(videoEl.duration) && isFinite(videoEl.duration)) {
+        durationText = formatDuration(videoEl.duration);
+      }
+    } else {
+      var photoEl = el('photo');
+      if (photoEl && photoEl.naturalWidth > 0 && photoEl.naturalHeight > 0) {
+        resText = photoEl.naturalWidth + ' × ' + photoEl.naturalHeight;
+      }
+    }
+
+    appendInfoRow(pop, '序号', (stagePos + 1) + ' / ' + previewFiles.length);
+    appendInfoRow(pop, '分辨率', resText);
+    if (durationText) {
+      appendInfoRow(pop, '时长', durationText);
+    }
+    appendInfoRow(pop, '大小', formatBytes(item.size));
+    appendInfoRow(pop, '目录', (item.folder && item.folder !== '.') ? item.folder : '根目录 (/)');
+    appendInfoRow(pop, '路径', item.name);
+    appendInfoRow(pop, '类型', item.mime || item.kind);
+    appendInfoRow(pop, '修改时间', formatDateTime(item.mtimeMs));
+  }
+
+  function setStageInfoOpen(open) {
+    stageInfoOpen = !!open;
+    var pop = el('stage-info-pop');
+    var btn = el('stage-info-btn');
+    if (pop) {
+      pop.className = stageInfoOpen ? 'is-open' : '';
+    }
+    if (btn) {
+      btn.className = stageInfoOpen ? 'is-active' : '';
+      btn.setAttribute('aria-expanded', stageInfoOpen ? 'true' : 'false');
+    }
+    if (stageInfoOpen) {
+      renderStageInfo();
+    }
+  }
+
+  function renderStageStrip() {
+    var stripEl = el('stage-strip');
+    if (!stripEl) { return; }
+    stripEl.innerHTML = '';
+    if (!previewFiles.length) { return; }
+
+    var vw = window.innerWidth || (document.documentElement ? document.documentElement.clientWidth : 320);
+    var isNarrow = vw <= 600;
+    var stripW = stripEl.clientWidth || (vw - (isNarrow ? 132 : 156));
+    var curW = isNarrow ? 48 : 58;
+    var slotStep = isNarrow ? 42 : 52;
+    var radius = Math.floor(Math.floor((stripW - curW) / 2) / slotStep);
+    if (radius < 1) { radius = 1; }
+    if (radius > 4) { radius = 4; }
+
+    var offset;
+    for (offset = -radius; offset <= radius; offset++) {
+      var targetIdx = stagePos + offset;
+      if (targetIdx < 0 || targetIdx >= previewFiles.length) {
+        var spacer = document.createElement('span');
+        spacer.className = 'strip-slot is-empty';
+        spacer.setAttribute('aria-hidden', 'true');
+        stripEl.appendChild(spacer);
+      } else {
+        (function (idx, isCurrent) {
+          var target = previewFiles[idx];
+          var slotBtn = document.createElement('button');
+          slotBtn.type = 'button';
+          slotBtn.className = isCurrent ? 'strip-slot is-current' : 'strip-slot';
+          slotBtn.title = (idx + 1) + ' / ' + previewFiles.length + ' · ' + target.fileName;
+          slotBtn.setAttribute('aria-label', target.fileName);
+          if (target.isImage) {
+            var safeThumb = String(target.thumbUrl || target.url || '').replace(/["\\]/g, '');
+            slotBtn.style.backgroundImage = 'url("' + safeThumb + '")';
+          } else {
+            var vtag = document.createElement('span');
+            vtag.className = 'strip-video-tag';
+            vtag.textContent = '▶';
+            slotBtn.appendChild(vtag);
+          }
+          slotBtn.onclick = function (e) {
+            var ev = e || window.event;
+            if (ev && ev.stopPropagation) { ev.stopPropagation(); }
+            showStageAt(idx);
+          };
+          stripEl.appendChild(slotBtn);
+        }(targetIdx, offset === 0));
+      }
+    }
   }
 
   function showStageAt(idx) {
@@ -2683,7 +3055,6 @@ h1{
     var videoEl = el('video-player');
 
     if (item.kind === 'video') {
-      stopSlideshow();
       photoEl.style.display = 'none';
       photoEl.src = '';
       videoEl.style.display = 'block';
@@ -2700,6 +3071,11 @@ h1{
     el('stage-save').href = item.downloadUrl;
     el('stage-save').setAttribute('download', item.fileName);
     el('stage-index').textContent = (stagePos + 1) + ' / ' + previewFiles.length + ' · ' + item.fileName;
+    saveLastViewedItem(item);
+    renderStageStrip();
+    if (stageInfoOpen) {
+      renderStageInfo();
+    }
   }
 
   function openPreviewById(id) {
@@ -2709,6 +3085,7 @@ h1{
       if (previewFiles[i].id === id) { idx = i; break; }
     }
     if (idx < 0) { return; }
+    setStageInfoOpen(false);
     el('stage').style.display = 'block';
     el('stage').className = 'clean';
     document.body.style.overflow = 'hidden';
@@ -2716,23 +3093,14 @@ h1{
   }
 
   function closeStage() {
-    stopSlideshow();
+    setStageInfoOpen(false);
     var videoEl = el('video-player');
     try { videoEl.pause(); } catch (e) {}
     videoEl.src = '';
     el('stage').style.display = 'none';
     document.body.style.overflow = '';
-  }
-
-  function toggleSlideshow(forceOn) {
-    var shouldRun = typeof forceOn === 'boolean' ? forceOn : !slideTimer;
-    stopSlideshow();
-    if (shouldRun && previewFiles.length > 1) {
-      el('play').textContent = '暂停';
-      slideTimer = setInterval(function () {
-        showStageAt(stagePos + 1);
-      }, 4500);
-    }
+    updateResumeBar();
+    renderContent(true);
   }
 
   // ===== Copy LAN Share URL =====
@@ -2971,15 +3339,10 @@ h1{
   el('btn-refresh').onclick = function () {
     fetchFileList(true);
   };
-  el('btn-slideshow').onclick = function () {
-    var i;
-    for (i = 0; i < previewFiles.length; i++) {
-      if (previewFiles[i].kind === 'image') {
-        openPreviewById(previewFiles[i].id);
-        toggleSlideshow(true);
-        return;
-      }
-    }
+  el('btn-resume-open').onclick = resumeLastViewed;
+  el('btn-resume-dismiss').onclick = function () {
+    resumeDismissed = true;
+    updateResumeBar();
   };
   el('btn-more').onclick = function () {
     renderContent(false);
@@ -3005,14 +3368,30 @@ h1{
   }
 
   el('stage-close').onclick = closeStage;
+  el('stage-info-btn').onclick = function (e) {
+    var ev = e || window.event;
+    if (ev && ev.stopPropagation) { ev.stopPropagation(); }
+    setStageInfoOpen(!stageInfoOpen);
+  };
+  el('stage-info-pop').onclick = function (e) {
+    var ev = e || window.event;
+    if (ev && ev.stopPropagation) { ev.stopPropagation(); }
+  };
   el('stage-del').onclick = function () {
     if (previewFiles[stagePos]) {
       requestDeleteFile(previewFiles[stagePos], true);
     }
   };
-  el('prev').onclick = function () { showStageAt(stagePos - 1); };
-  el('next').onclick = function () { showStageAt(stagePos + 1); };
-  el('play').onclick = function () { toggleSlideshow(); };
+  el('photo').onload = function () {
+    if (stageInfoOpen) {
+      renderStageInfo();
+    }
+  };
+  el('video-player').onloadedmetadata = function () {
+    if (stageInfoOpen) {
+      renderStageInfo();
+    }
+  };
 
   var screenEl = el('screen');
   screenEl.ontouchstart = function (e) {
@@ -3044,25 +3423,21 @@ h1{
     var h = rect ? rect.height : (screenEl.clientHeight || window.innerHeight || 1);
     var x = rect && typeof ev.clientX === 'number' ? (ev.clientX - rect.left) : (w / 2);
     var y = rect && typeof ev.clientY === 'number' ? (ev.clientY - rect.top) : (h / 2);
-    var edgeTop = Math.max(72, h * 0.18);
-    var edgeBottom = Math.max(84, h * 0.18);
     var isHidden = st.className === 'clean';
 
     if (isHidden) {
-      if (y <= edgeTop || y >= (h - edgeBottom)) {
+      var inCenterX = x >= w * 0.2 && x <= w * 0.8;
+      var inCenterY = y >= h * 0.18 && y <= h * 0.82;
+      if (inCenterX && inCenterY) {
         st.className = '';
+        renderStageStrip();
       }
       return;
     }
 
-    // Scheme B: controls visible -> tap anywhere to hide; side zones also turn page
+    // Bars visible -> tap anywhere on non-toolbar image area to hide bars and info popover
+    setStageInfoOpen(false);
     st.className = 'clean';
-    var sideZone = Math.max(72, w * 0.28);
-    if (x <= sideZone) {
-      showStageAt(stagePos - 1);
-    } else if (x >= (w - sideZone)) {
-      showStageAt(stagePos + 1);
-    }
   };
 
   document.onkeydown = function (e) {
@@ -3169,6 +3544,9 @@ h1{
       document.body.className = detectIsPortrait() ? 'is-portrait' : 'is-landscape';
     }
     applyTileFrameRatio();
+    if (el('stage') && el('stage').style.display === 'block' && el('stage').className !== 'clean') {
+      renderStageStrip();
+    }
   }
 
   syncViewportClasses();
@@ -3178,6 +3556,11 @@ h1{
       setTimeout(syncViewportClasses, 150);
     }, false);
     window.addEventListener('resize', syncViewportClasses, false);
+    window.addEventListener('pagehide', function () {
+      if (el('stage') && el('stage').style.display === 'block' && previewFiles[stagePos]) {
+        saveLastViewedItem(previewFiles[stagePos]);
+      }
+    }, false);
   }
 
   // ===== Bootstrap =====
@@ -3195,6 +3578,8 @@ h1{
     meta.folders = initialMeta.folders || [];
   }
 
+  lastViewedRecord = readLastViewedRecord();
+
   if (initialList) {
     allFiles = normalizeList(initialList);
     var imgCount = 0;
@@ -3211,6 +3596,7 @@ h1{
     rebuildFolderSelect();
     updateKindTabCounts();
     applyFilter();
+    updateResumeBar();
     if (meta.host === 'ios7') {
       fetchSyncedAlbums(false);
     }
@@ -3218,6 +3604,7 @@ h1{
     updateHeader();
     updateKindTabCounts();
     applyFilter();
+    updateResumeBar();
     fetchFileList(false);
   }
 }());
