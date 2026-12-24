@@ -950,12 +950,16 @@ static BOOL MoveSavedAssetToSyncedAlbumSync(NSURL *savedAssetUrl, NSString *albu
                 return;
             }
 
-            // Remove asset from cameraRollAlbum (kind=1613) in local fallback as well
+            // Remove asset from savedPhotosAlbum / cameraRollAlbum (kind=1000/1613) in local fallback as well
+            SEL savedPhotosSel = NSSelectorFromString(@"savedPhotosAlbum");
             SEL cameraRollSel = NSSelectorFromString(@"cameraRollAlbum");
             SEL removeAssetSel = NSSelectorFromString(@"removeAsset:");
-            id camRoll = [pl respondsToSelector:cameraRollSel]
-                ? ((id (*)(id, SEL))[pl methodForSelector:cameraRollSel])(pl, cameraRollSel)
+            id camRoll = [pl respondsToSelector:savedPhotosSel]
+                ? ((id (*)(id, SEL))[pl methodForSelector:savedPhotosSel])(pl, savedPhotosSel)
                 : nil;
+            if (!camRoll && [pl respondsToSelector:cameraRollSel]) {
+                camRoll = ((id (*)(id, SEL))[pl methodForSelector:cameraRollSel])(pl, cameraRollSel);
+            }
             if (camRoll) {
                 if ([camRoll respondsToSelector:removeAssetSel]) {
                     ((void (*)(id, SEL, id))[camRoll methodForSelector:removeAssetSel])(camRoll, removeAssetSel, asset);
@@ -977,7 +981,7 @@ static BOOL MoveSavedAssetToSyncedAlbumSync(NSURL *savedAssetUrl, NSString *albu
             if (albumEnt) {
                 NSFetchRequest *crReq = [[NSFetchRequest alloc] init];
                 crReq.entity = albumEnt;
-                crReq.predicate = [NSPredicate predicateWithFormat:@"kind == %d", 1613];
+                crReq.predicate = [NSPredicate predicateWithFormat:@"kind == %d OR kind == %d", 1000, 1613];
                 NSError *crErr = nil;
                 NSArray *crAlbums = [moc executeFetchRequest:crReq error:&crErr];
                 if (!crErr && crAlbums) {
@@ -1592,7 +1596,17 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
     AppendLog([NSString stringWithFormat:@"Preparing Videos.app import: file='%@' token=%@ size=%lld durationMs=%lld playable=%@",
                fileName, token, fileSize, durationMs, playable ? @"YES" : @"NO"]);
 
-    dlopen("/System/Library/PrivateFrameworks/StoreServices.framework/StoreServices", RTLD_LAZY);
+    void *ssHandle = dlopen("/System/Library/PrivateFrameworks/StoreServices.framework/StoreServices", RTLD_LAZY);
+    NSString *movieKind = @"feature-movie";
+    if (ssHandle) {
+        void *sym = dlsym(ssHandle, "SSDownloadKindMovie");
+        if (sym) {
+            NSString *const *ptr = (NSString *const *)sym;
+            if (ptr && *ptr && [*ptr isKindOfClass:[NSString class]] && (*ptr).length > 0) {
+                movieKind = *ptr;
+            }
+        }
+    }
     Class metaClass = NSClassFromString(@"SSDownloadMetadata");
     Class dlClass = NSClassFromString(@"SSDownload");
     Class queueClass = NSClassFromString(@"SSDownloadQueue");
@@ -1602,6 +1616,7 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
     SEL kindsSel = NSSelectorFromString(@"mediaDownloadKinds");
     SEL initKindsSel = NSSelectorFromString(@"initWithDownloadKinds:");
     SEL addDlSel = NSSelectorFromString(@"addDownload:");
+    SEL setKindSel = NSSelectorFromString(@"setKind:");
 
     BOOL canEnqueue = metaClass && dlClass && queueClass &&
                       [metaClass instancesRespondToSelector:initDictSel] &&
@@ -1611,6 +1626,10 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
                       [queueClass instancesRespondToSelector:addDlSel];
 
     if (canEnqueue) {
+        id mediaKindsObj = ((id (*)(id, SEL))[queueClass methodForSelector:kindsSel])(queueClass, kindsSel);
+        AppendLog([NSString stringWithFormat:@"Videos.app import using movieKind='%@' (mediaDownloadKinds=%@)",
+                   movieKind, mediaKindsObj ?: @"nil"]);
+
         NSString *displayTitle = [[fileName ?: @"Video" lastPathComponent] stringByDeletingPathExtension];
         if (!displayTitle || displayTitle.length == 0) displayTitle = @"Video";
         NSDate *now = [NSDate date];
@@ -1623,6 +1642,7 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
             @"purchaseDate": now,
             @"is-purchased-redownload": @YES,
             @"URL": localUrl,
+            @"kind": movieKind,
             @"artworkURL": @"",
             @"artwork-urls": @{
                 @"default": @{
@@ -1630,7 +1650,6 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
                 },
                 @"image-type": @"download-queue-item"
             },
-            @"songId": @(itemId),
             @"metadata": @{
                 @"copyright": @"",
                 @"description": @"",
@@ -1642,7 +1661,7 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
                 @"genre": @"Movies",
                 @"itemId": @(itemId),
                 @"itemName": displayTitle,
-                @"kind": @"movie",
+                @"kind": movieKind,
                 @"releaseDate": now,
                 @"sort-name": displayTitle,
                 @"year": @(currentYear)
@@ -1652,6 +1671,9 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
         IMP initDictImp = [metaClass instanceMethodForSelector:initDictSel];
         id (*initDictFn)(id, SEL, id) = (id (*)(id, SEL, id))initDictImp;
         id metad = initDictFn([metaClass alloc], initDictSel, payload);
+        if (metad && [metad respondsToSelector:setKindSel]) {
+            ((void (*)(id, SEL, id))[metad methodForSelector:setKindSel])(metad, setKindSel, movieKind);
+        }
 
         IMP initMetaImp = [dlClass instanceMethodForSelector:initMetaSel];
         id (*initMetaFn)(id, SEL, id) = (id (*)(id, SEL, id))initMetaImp;
@@ -1664,10 +1686,10 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
             BOOL (*addDlFn)(id, SEL, id) = (BOOL (*)(id, SEL, id))addDlImp;
             BOOL ok = addDlFn(dlQueue, addDlSel, downl);
             if (ok) {
-                AppendLog([NSString stringWithFormat:@"Enqueued movie '%@' into Videos.app (%@)", fileName, localUrl]);
+                AppendLog([NSString stringWithFormat:@"Enqueued movie (%@) '%@' into Videos.app (%@)", movieKind, fileName, localUrl]);
                 return @{@"ok": @YES, @"target": @"videos", @"token": token};
             }
-            AppendLog([NSString stringWithFormat:@"SSDownloadQueue addDownload: returned NO for '%@'; falling back to Photos app", fileName]);
+            AppendLog([NSString stringWithFormat:@"SSDownloadQueue addDownload: returned NO for '%@' (kind=%@); falling back to Photos app", fileName, movieKind]);
         } else {
             AppendLog(@"StoreServices download objects could not be created; falling back to Photos app");
         }
