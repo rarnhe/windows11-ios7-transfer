@@ -389,24 +389,27 @@ h1{
 }
 #stage-nav{
   position:absolute;top:0;left:0;right:0;height:54px;z-index:3;
-  background:rgba(15,23,21,0.84);padding:8px 12px;text-align:center;
+  background:rgba(15,23,21,0.84);padding:9px 12px;text-align:center;
   border-bottom:1px solid rgba(255,255,255,0.12);
   -webkit-box-sizing:border-box;box-sizing:border-box;
 }
-#stage-close{
-  float:left;padding:7px 12px;background:#263733;border:1px solid #3c544e;
-  color:#fff;-webkit-border-radius:7px;border-radius:7px;cursor:pointer;font-size:13px;font-weight:600;
+.stage-icon-btn{
+  display:inline-block;width:36px;height:36px;line-height:34px;padding:0;
+  text-align:center;background:transparent;border:1px solid rgba(255,255,255,0.28);
+  color:#fff;-webkit-border-radius:8px;border-radius:8px;cursor:pointer;
+  vertical-align:top;margin-left:8px;text-decoration:none;
+  -webkit-box-sizing:border-box;box-sizing:border-box;
+  position:relative;z-index:2;
 }
-.stage-right{float:right}
-#stage-info-btn{
-  display:inline-block;padding:7px 12px;
-  background:#263733;border:1px solid #3c544e;color:#fff;
-  -webkit-border-radius:7px;border-radius:7px;font-size:13px;font-weight:600;cursor:pointer;
-}
-#stage-info-btn.is-active{background:#1f7a58;border-color:#2d9c72}
+.stage-icon-btn svg{display:inline-block;width:18px;height:18px;vertical-align:middle}
+.stage-icon-btn.is-active{background:#fff;color:#111;border-color:#fff}
+#stage-close{float:left;margin-left:0}
+.stage-right{float:right;position:relative;z-index:2;font-size:0}
 #stage-index{
-  display:inline-block;padding:7px 8px;font-size:14px;max-width:52%;
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:top;
+  position:absolute;left:0;right:0;top:9px;height:36px;line-height:36px;
+  padding:0;font-size:15px;font-weight:600;color:#fff;text-align:center;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  pointer-events:none;z-index:1;
 }
 #stage-info-pop{
   display:none;position:absolute;top:60px;right:12px;width:270px;max-width:86%;z-index:4;
@@ -439,43 +442,28 @@ h1{
   border-top:1px solid rgba(255,255,255,0.12);
   -webkit-box-sizing:border-box;box-sizing:border-box;
 }
-#stage-save{
-  position:absolute;left:10px;top:50%;margin-top:-19px;
-  width:62px;height:38px;line-height:38px;padding:0;text-align:center;
-  background:#1f7a58;color:#fff;-webkit-border-radius:8px;border-radius:8px;
-  font-size:13px;font-weight:600;text-decoration:none;
-  -webkit-box-sizing:border-box;box-sizing:border-box;
-}
-#stage-del{
-  position:absolute;right:10px;top:50%;margin-top:-19px;
-  width:62px;height:38px;line-height:36px;padding:0;text-align:center;
-  background:#7d2922;border:1px solid #9e3d35;color:#fff;
-  -webkit-border-radius:8px;border-radius:8px;
-  font-size:13px;font-weight:600;cursor:pointer;
-  -webkit-box-sizing:border-box;box-sizing:border-box;
-}
 #stage-strip{
-  position:absolute;left:78px;right:78px;top:0;bottom:0;
+  position:absolute;left:8px;right:8px;top:0;bottom:0;
   overflow:hidden;text-align:center;white-space:nowrap;font-size:0;
   padding-top:11px;-webkit-box-sizing:border-box;box-sizing:border-box;
 }
 .strip-slot{
   display:inline-block;vertical-align:middle;
-  width:46px;height:52px;margin:0 3px;padding:0;
-  border:2px solid rgba(255,255,255,0.22);
+  width:40px;height:52px;margin:0 3px;padding:0;
+  border:1px solid rgba(255,255,255,0.28);
   background-color:#1c2926;
   background-position:center center;
   background-repeat:no-repeat;
   -webkit-background-size:cover;background-size:cover;
-  -webkit-border-radius:6px;border-radius:6px;
-  cursor:pointer;opacity:0.58;overflow:hidden;position:relative;
+  -webkit-border-radius:4px;border-radius:4px;
+  cursor:pointer;opacity:0.62;overflow:hidden;position:relative;
   -webkit-box-sizing:border-box;box-sizing:border-box;
 }
 .strip-slot.is-current{
-  width:52px;height:56px;
-  border:2px solid #52d1a0;opacity:1;
-  -webkit-box-shadow:0 0 0 2px rgba(82,209,160,0.35);
-  box-shadow:0 0 0 2px rgba(82,209,160,0.35);
+  width:60px;height:56px;margin:0 4px;
+  border:2px solid #fff;opacity:1;
+  -webkit-box-shadow:0 0 0 1px rgba(0,0,0,0.6);
+  box-shadow:0 0 0 1px rgba(0,0,0,0.6);
 }
 .strip-slot.is-empty{
   visibility:hidden;pointer-events:none;
@@ -580,11 +568,11 @@ h1{
   .resume-info{float:none;max-width:100%;margin-bottom:8px}
   .resume-actions{float:none}
   .resume-actions .btn{margin:0 6px 0 0}
-  #stage-save{left:8px;width:54px;font-size:12px}
-  #stage-del{right:8px;width:54px;font-size:12px}
-  #stage-strip{left:66px;right:66px;padding-top:14px}
-  .strip-slot{width:38px;height:46px;margin:0 2px}
-  .strip-slot.is-current{width:44px;height:50px}
+  .stage-icon-btn{width:34px;height:34px;line-height:32px;margin-left:6px}
+  #stage-close{margin-left:0}
+  #stage-strip{left:6px;right:6px;padding-top:14px}
+  .strip-slot{width:34px;height:46px;margin:0 2px}
+  .strip-slot.is-current{width:52px;height:50px;margin:0 3px}
   .strip-video-tag{line-height:42px}
 }
 </style>
@@ -707,17 +695,17 @@ h1{
     <video id="video-player" controls playsinline webkit-playsinline></video>
   </div>
   <div id="stage-nav">
-    <button id="stage-close" type="button">‹ 返回</button>
+    <button id="stage-close" class="stage-icon-btn" type="button" aria-label="返回" title="返回"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg></button>
     <span id="stage-index"></span>
     <span class="stage-right">
-      <button id="stage-info-btn" type="button" aria-expanded="false">信息</button>
+      <button id="stage-info-btn" class="stage-icon-btn" type="button" aria-expanded="false" aria-label="图片信息" title="图片信息"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"></circle><line x1="12" y1="10.5" x2="12" y2="16"></line><circle cx="12" cy="7.5" r="0.9" fill="currentColor" stroke="none"></circle></svg></button>
+      <a id="stage-save" class="stage-icon-btn" href="#" aria-label="下载" title="下载"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"></path><polyline points="8 11 12 15 16 11"></polyline><path d="M5 19h14"></path></svg></a>
+      <button id="stage-del" class="stage-icon-btn" type="button" aria-label="删除" title="删除"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 7 20 7"></polyline><path d="M9 7V4h6v3"></path><path d="M6 7l1 13h10l1-13"></path><line x1="10" y1="11" x2="10" y2="17"></line><line x1="14" y1="11" x2="14" y2="17"></line></svg></button>
     </span>
   </div>
   <div id="stage-info-pop" role="region" aria-label="图片信息"></div>
   <div id="control">
-    <a id="stage-save" href="#">下载</a>
     <div id="stage-strip" aria-label="前后缩略图导航"></div>
-    <button id="stage-del" type="button">删除</button>
   </div>
 </div>
 
@@ -765,7 +753,8 @@ h1{
 (function () {
   var PAGE_SIZE = 48;
   var BLOB_MAX_BYTES = 150 * 1024 * 1024;
-  var UPLOAD_CHUNK_BYTES_IOS7 = 1 * 1024 * 1024;
+  var UPLOAD_CHUNK_BYTES_IOS7 = 16 * 1024 * 1024;
+  var UPLOAD_CONCURRENCY_WIN = (function () { return /iPad|iPhone|iPod/i.test(navigator.userAgent || '') ? 3 : 6; }());
   var UPLOAD_STALL_TIMEOUT_MS = 30000;
   var UPLOAD_MAX_RETRIES = 2;
   var LOCAL_IOS7_DAEMON = 'http://127.0.0.1:8787';
@@ -801,9 +790,6 @@ h1{
   var lastViewedRecord = null;
   var resumeDismissed = false;
   var stageInfoOpen = false;
-  var touchStartX = 0;
-  var touchStartY = 0;
-  var didSwipe = false;
 
   var dlState = {
     running: false,
@@ -826,9 +812,16 @@ h1{
     photosCount: 0,
     videosCount: 0,
     filesCount: 0,
+    queuedCount: 0,
     uploadedAlbums: [],
     targetFolder: '',
     xhr: null,
+    activeXhrs: [],
+    inFlight: 0,
+    totalBytes: 0,
+    fileSentBytes: {},
+    lastUiAt: 0,
+    startedAt: 0,
     lastError: '',
     stallTimer: null
   };
@@ -1141,7 +1134,7 @@ h1{
         syncedBtn.className = 'btn btn-subtle btn-hidden';
       }
     }
-    el('stage-del').style.display = canWrite ? 'block' : 'none';
+    el('stage-del').style.display = canWrite ? 'inline-block' : 'none';
     updateUploadTargetLabel();
   }
 
@@ -1678,10 +1671,65 @@ h1{
     } catch (e) {}
   }
 
+  function getUploadConcurrency() {
+    if (meta.host === 'ios7') {
+      return 1;
+    }
+    return UPLOAD_CONCURRENCY_WIN;
+  }
+
+  function removeActiveXhr(xhr) {
+    if (!xhr || !upState.activeXhrs) { return; }
+    var i;
+    for (i = upState.activeXhrs.length - 1; i >= 0; i--) {
+      if (upState.activeXhrs[i] === xhr) {
+        upState.activeXhrs.splice(i, 1);
+      }
+    }
+    if (upState.xhr === xhr) {
+      upState.xhr = upState.activeXhrs.length ? upState.activeXhrs[0] : null;
+    }
+  }
+
+  function sumUploadedBytes() {
+    var total = 0;
+    var k;
+    for (k in upState.fileSentBytes) {
+      if (Object.prototype.hasOwnProperty.call(upState.fileSentBytes, k)) {
+        total += Number(upState.fileSentBytes[k]) || 0;
+      }
+    }
+    return total;
+  }
+
+  function updateBatchUploadProgress(force, labelText, isError) {
+    var now = (new Date()).getTime();
+    if (!force && (now - upState.lastUiAt) < 70) {
+      return;
+    }
+    upState.lastUiAt = now;
+    var sentTotal = sumUploadedBytes();
+    var pct = 0;
+    if (upState.totalBytes > 0) {
+      pct = (sentTotal / upState.totalBytes) * 100;
+    } else if (upState.files.length > 0) {
+      pct = ((upState.doneCount + upState.failedCount) / upState.files.length) * 100;
+    }
+    var elapsedSec = upState.startedAt > 0 ? ((now - upState.startedAt) / 1000) : 0;
+    var speedText = (elapsedSec > 0.15 && sentTotal > 0) ? (' · ' + formatBytes(sentTotal / elapsedSec) + '/s') : '';
+    var text = labelText || ('正在上传 (' + (upState.doneCount + upState.failedCount) + ' / ' + upState.files.length + ')' + speedText);
+    if (labelText && speedText && !isError && text.indexOf('/s') < 0) {
+      text += speedText;
+    }
+    updateUploadPanel(text, pct, !!isError);
+  }
+
   function finishUploadQueue() {
     clearUploadStallTimer();
     upState.running = false;
     upState.xhr = null;
+    upState.activeXhrs = [];
+    upState.inFlight = 0;
     var total = upState.files.length;
     var summary = '';
     var hasError = false;
@@ -1692,6 +1740,9 @@ h1{
       var errTail = upState.lastError ? (' · 原因：' + upState.lastError) : '';
       summary = '上传结束：成功 ' + upState.doneCount + ' 个，失败 ' + upState.failedCount + ' 个' + errTail;
       updateUploadPanel(summary, 100, true);
+    } else if (meta.host === 'ios7' && upState.queuedCount > 0) {
+      summary = '全部 ' + total + ' 个文件已极速传至 iPad，后台正按顺序写入照片库（完成后将弹出系统通知）';
+      updateUploadPanel(summary, 100, false);
     } else if (meta.host === 'ios7' && (upState.photosCount > 0 || upState.videosCount > 0)) {
       var parts = [];
       if (upState.photosCount > 0) { parts.push('照片 App ' + upState.photosCount); }
@@ -1700,7 +1751,9 @@ h1{
       summary = '全部 ' + total + ' 个文件已处理（' + parts.join('，') + '）';
       updateUploadPanel(summary, 100, false);
     } else {
-      summary = '全部 ' + total + ' 个文件已写入共享目录';
+      var totalElapsed = upState.startedAt > 0 ? (((new Date()).getTime() - upState.startedAt) / 1000) : 0;
+      var avgSpeed = (totalElapsed > 0.1 && upState.totalBytes > 0) ? (' · 平均 ' + formatBytes(upState.totalBytes / totalElapsed) + '/s') : '';
+      summary = '全部 ' + total + ' 个文件已写入共享目录' + avgSpeed;
       updateUploadPanel(summary, 100, false);
     }
     if (meta.host === 'ios7' && !upState.cancelled && total > 0 && summary) {
@@ -1724,83 +1777,117 @@ h1{
     fetchFileList(false);
   }
 
-  function uploadNextFile() {
-    clearUploadStallTimer();
-    if (upState.cancelled || !upState.running) {
-      finishUploadQueue();
+  function pumpUploadPool() {
+    if (!upState.running) { return; }
+    if (upState.cancelled) {
+      if (upState.inFlight <= 0) {
+        finishUploadQueue();
+      }
       return;
     }
-    var totalFiles = upState.files.length;
-    if (upState.index >= totalFiles) {
+    var concurrency = getUploadConcurrency();
+    while (upState.inFlight < concurrency && upState.index < upState.files.length) {
+      var nextIdx = upState.index;
+      upState.index++;
+      upState.inFlight++;
+      uploadEntryAt(nextIdx);
+    }
+    if (upState.inFlight <= 0 && upState.index >= upState.files.length) {
       finishUploadQueue();
+    }
+  }
+
+  function uploadEntryAt(entryIdx) {
+    if (upState.cancelled || !upState.running) {
+      upState.inFlight--;
+      pumpUploadPool();
       return;
     }
 
-    var entry = upState.files[upState.index];
+    var totalFiles = upState.files.length;
+    var entry = upState.files[entryIdx];
     var origFile = entry.file || entry;
-    var origName = entry.name || origFile.name || ('upload_' + (upState.index + 1) + '.bin');
+    var origName = entry.name || origFile.name || ('upload_' + (entryIdx + 1) + '.bin');
     var entryFolder = typeof entry.relFolder === 'string' ? entry.relFolder : (upState.targetFolder || '');
-    var fileNum = upState.index + 1;
+    var fileNum = entryIdx + 1;
     var hostKind = meta.host || '';
+    var finishedEntry = false;
+
+    function completeEntry(succeeded, errReason) {
+      if (finishedEntry) { return; }
+      finishedEntry = true;
+      if (succeeded) {
+        upState.doneCount++;
+      } else if (!upState.cancelled) {
+        upState.lastError = errReason || '上传失败';
+        upState.failedCount++;
+      }
+      upState.inFlight--;
+      if (upState.inFlight < 0) { upState.inFlight = 0; }
+      updateBatchUploadProgress(true, '', false);
+      pumpUploadPool();
+    }
 
     transcodeLegacyImageIfNeeded(origFile, origName, hostKind, function (file, rawName) {
       if (upState.cancelled || !upState.running) {
-        finishUploadQueue();
+        completeEntry(false, '');
         return;
       }
 
       var totalBytes = typeof file.size === 'number' ? file.size : 0;
+      var origBytes = typeof origFile.size === 'number' ? origFile.size : 0;
+      if (totalBytes !== origBytes) {
+        upState.totalBytes += (totalBytes - origBytes);
+      }
       var preferStream = (hostKind === 'node' || hostKind === 'wsh');
       var useChunked = !preferStream && totalBytes > UPLOAD_CHUNK_BYTES_IOS7 && sliceBlob(file, 0, 1) !== null;
       var resolvedName = rawName;
       var offset = 0;
+      var fileStallTimer = null;
 
-      function handleAttemptFailure(reason, attempt, canRetry) {
-        clearUploadStallTimer();
-        upState.xhr = null;
+      function clearFileStall() {
+        if (fileStallTimer) {
+          clearInterval(fileStallTimer);
+          fileStallTimer = null;
+        }
+      }
+
+      function handleAttemptFailure(reason, attempt, canRetry, xhr) {
+        clearFileStall();
+        removeActiveXhr(xhr);
         if (!upState.running || upState.cancelled) {
-          finishUploadQueue();
+          completeEntry(false, '');
           return;
         }
         if (canRetry && attempt < UPLOAD_MAX_RETRIES) {
           var nextAttempt = attempt + 1;
-          var basePct = (upState.index / totalFiles) * 100;
-          var weight = 100 / totalFiles;
-          var ratio = totalBytes > 0 ? (offset / totalBytes) : 0;
-          updateUploadPanel(
+          updateBatchUploadProgress(
+            true,
             '上传遇到问题（' + reason + '），正在重试 ' + nextAttempt + '/' + UPLOAD_MAX_RETRIES + ': ' + resolvedName,
-            basePct + ratio * weight,
             true
           );
           setTimeout(function () {
             if (upState.running && !upState.cancelled) {
               sendNextChunk(nextAttempt);
             } else {
-              finishUploadQueue();
+              completeEntry(false, '');
             }
-          }, 800);
+          }, 500);
           return;
         }
-        upState.lastError = reason;
-        upState.failedCount++;
-        upState.index++;
-        uploadNextFile();
+        completeEntry(false, reason);
       }
 
       function sendPreparedPayload(payload, chunkLen, isAppend, isFinal, attempt) {
         if (upState.cancelled || !upState.running) {
-          finishUploadQueue();
+          completeEntry(false, '');
           return;
         }
 
-        var fileBasePct = (upState.index / totalFiles) * 100;
-        var fileWeight = 100 / totalFiles;
-        var currentRatio = totalBytes > 0 ? (offset / totalBytes) : 0;
         var folderHint = entryFolder ? (entryFolder + '/') : '';
-
-        updateUploadPanel(
-          '正在上传 ' + fileNum + ' / ' + totalFiles + ': ' + folderHint + resolvedName + ' (' + formatBytes(offset) + ' / ' + formatBytes(totalBytes) + ')',
-          fileBasePct + currentRatio * fileWeight,
+        updateBatchUploadProgress(
+          false,
+          '正在上传 ' + fileNum + ' / ' + totalFiles + ': ' + folderHint + resolvedName,
           false
         );
 
@@ -1810,28 +1897,28 @@ h1{
           '&final=' + (isFinal ? '1' : '0');
 
         var xhr = new XMLHttpRequest();
-        var attemptStart = (new Date()).getTime();
-        var lastProgressAt = attemptStart;
+        var lastProgressAt = (new Date()).getTime();
         var lastLoaded = 0;
         var wasStalled = false;
         var waitingMediaCommit = false;
         var canRetry = !useChunked || offset === 0;
 
-        upState.xhr = xhr;
+        upState.activeXhrs.push(xhr);
+        if (!upState.xhr) { upState.xhr = xhr; }
         xhr.open('POST', url, true);
         xhr.setRequestHeader('Content-Type', 'application/octet-stream');
 
-        clearUploadStallTimer();
-        upState.stallTimer = setInterval(function () {
-          if (!upState.running || upState.cancelled || upState.xhr !== xhr) {
-            clearUploadStallTimer();
+        clearFileStall();
+        fileStallTimer = setInterval(function () {
+          if (!upState.running || upState.cancelled) {
+            clearFileStall();
             return;
           }
           var now = (new Date()).getTime();
           var limit = waitingMediaCommit ? Math.max(UPLOAD_STALL_TIMEOUT_MS, 45000) : UPLOAD_STALL_TIMEOUT_MS;
           if (now - lastProgressAt > limit) {
             wasStalled = true;
-            clearUploadStallTimer();
+            clearFileStall();
             try { xhr.abort(); } catch (e) {}
           }
         }, 2000);
@@ -1844,41 +1931,32 @@ h1{
                 lastLoaded = evt.loaded;
                 lastProgressAt = (new Date()).getTime();
               }
-              var sent = Math.min(offset + evt.loaded, totalBytes);
-              var r = sent / totalBytes;
-              var elapsedSec = ((new Date()).getTime() - attemptStart) / 1000;
-              var speedText = (elapsedSec > 0.2 && evt.loaded > 0) ? (' · ' + formatBytes(evt.loaded / elapsedSec) + '/s') : '';
-              updateUploadPanel(
-                '正在上传 ' + fileNum + ' / ' + totalFiles + ': ' + folderHint + resolvedName + ' (' + formatBytes(sent) + ' / ' + formatBytes(totalBytes) + speedText + ')',
-                fileBasePct + r * fileWeight,
-                false
-              );
+              upState.fileSentBytes[entryIdx] = Math.min(offset + evt.loaded, totalBytes);
+              updateBatchUploadProgress(false, '', false);
             }
           };
           xhr.upload.onload = function () {
             if (!upState.running || upState.cancelled) { return; }
+            upState.fileSentBytes[entryIdx] = Math.min(offset + chunkLen, totalBytes);
             if (hostKind === 'ios7' && isFinal) {
               waitingMediaCommit = true;
               lastProgressAt = (new Date()).getTime();
-              updateUploadPanel(
-                '正在写入系统媒体库 ' + fileNum + ' / ' + totalFiles + ': ' + folderHint + resolvedName + '...',
-                fileBasePct + fileWeight,
-                false
-              );
+              updateBatchUploadProgress(false, '已传输 ' + fileNum + ' / ' + totalFiles + ': ' + folderHint + resolvedName + '，正在入队...', false);
             }
           };
         }
 
         xhr.onload = function () {
-          clearUploadStallTimer();
-          upState.xhr = null;
+          clearFileStall();
+          removeActiveXhr(xhr);
           if (!upState.running || upState.cancelled) {
-            finishUploadQueue();
+            completeEntry(false, '');
             return;
           }
           if (xhr.status >= 200 && xhr.status < 300) {
             var targetKind = '';
             var respAlbum = '';
+            var isQueued = false;
             try {
               var resp = JSON.parse(xhr.responseText || '{}');
               if (resp && resp.fileName) {
@@ -1890,13 +1968,18 @@ h1{
               if (resp && resp.album) {
                 respAlbum = String(resp.album);
               }
+              if (resp && resp.queued) {
+                isQueued = true;
+              }
             } catch (e) {}
 
             offset += chunkLen;
+            upState.fileSentBytes[entryIdx] = Math.min(offset, totalBytes);
             if (useChunked && offset < totalBytes) {
               sendNextChunk(0);
               return;
             }
+            if (isQueued) { upState.queuedCount++; }
             if (targetKind === 'photos') { upState.photosCount++; }
             else if (targetKind === 'videos') { upState.videosCount++; }
             else { upState.filesCount++; }
@@ -1914,70 +1997,48 @@ h1{
                 upState.uploadedAlbums.push(finalAlbum);
               }
             }
-            upState.doneCount++;
-            upState.index++;
-            uploadNextFile();
+            completeEntry(true, '');
           } else {
-            handleAttemptFailure(formatUploadHttpError(xhr), attempt, canRetry && !waitingMediaCommit);
+            handleAttemptFailure(formatUploadHttpError(xhr), attempt, canRetry && !waitingMediaCommit, xhr);
           }
         };
 
         xhr.onerror = function () {
-          handleAttemptFailure('网络连接中断', attempt, canRetry && !waitingMediaCommit);
+          handleAttemptFailure('网络连接中断', attempt, canRetry && !waitingMediaCommit, xhr);
         };
 
         xhr.onabort = function () {
-          clearUploadStallTimer();
-          upState.xhr = null;
+          clearFileStall();
+          removeActiveXhr(xhr);
           if (wasStalled && upState.running && !upState.cancelled) {
-            handleAttemptFailure('传输停滞超时', attempt, canRetry && !waitingMediaCommit);
+            handleAttemptFailure('传输停滞超时', attempt, canRetry && !waitingMediaCommit, xhr);
             return;
           }
-          finishUploadQueue();
+          completeEntry(false, '');
         };
 
         try {
           xhr.send(payload);
         } catch (err) {
-          handleAttemptFailure('发送失败', attempt, canRetry && !waitingMediaCommit);
+          handleAttemptFailure('发送失败', attempt, canRetry && !waitingMediaCommit, xhr);
         }
       }
 
       function sendNextChunk(attempt) {
         if (upState.cancelled || !upState.running) {
-          finishUploadQueue();
+          completeEntry(false, '');
           return;
         }
-
         var isAppend = useChunked && offset > 0;
         var end = useChunked ? Math.min(offset + UPLOAD_CHUNK_BYTES_IOS7, totalBytes) : totalBytes;
         var isFinal = !useChunked || end >= totalBytes;
         var chunkLen = useChunked ? (end - offset) : totalBytes;
-
         if (!useChunked) {
           sendPreparedPayload(file, chunkLen, false, true, attempt);
           return;
         }
-
         var blobSlice = sliceBlob(file, offset, end);
-        if (typeof window.FileReader === 'function') {
-          try {
-            var reader = new window.FileReader();
-            reader.onload = function () {
-              if (!upState.running || upState.cancelled) {
-                finishUploadQueue();
-                return;
-              }
-              sendPreparedPayload(reader.result, chunkLen, isAppend, isFinal, attempt);
-            };
-            reader.onerror = function () {
-              sendPreparedPayload(blobSlice, chunkLen, isAppend, isFinal, attempt);
-            };
-            reader.readAsArrayBuffer(blobSlice);
-            return;
-          } catch (e) {}
-        }
-        sendPreparedPayload(blobSlice, chunkLen, isAppend, isFinal, attempt);
+        sendPreparedPayload(blobSlice || file, chunkLen, isAppend, isFinal, attempt);
       }
 
       sendNextChunk(0);
@@ -1987,6 +2048,7 @@ h1{
   function startUploadEntries(entries) {
     if (upState.running || !entries || !entries.length) { return; }
     var arr = [];
+    var totalBytes = 0;
     var i;
     for (i = 0; i < entries.length; i++) {
       var item = entries[i];
@@ -1994,6 +2056,7 @@ h1{
       var name = item.name || item.file.name || ('upload_' + (arr.length + 1) + '.bin');
       if (item.relFolder && isIgnoredUploadFileName(name)) { continue; }
       var relFolder = joinRelFolder(activeFolder || '', item.relFolder || '');
+      totalBytes += (typeof item.file.size === 'number' ? item.file.size : 0);
       arr.push({
         file: item.file,
         name: name,
@@ -2017,11 +2080,19 @@ h1{
     upState.photosCount = 0;
     upState.videosCount = 0;
     upState.filesCount = 0;
+    upState.queuedCount = 0;
     upState.uploadedAlbums = [];
     upState.targetFolder = activeFolder || '';
     upState.xhr = null;
+    upState.activeXhrs = [];
+    upState.inFlight = 0;
+    upState.totalBytes = totalBytes;
+    upState.fileSentBytes = {};
+    upState.lastUiAt = 0;
+    upState.startedAt = (new Date()).getTime();
     upState.lastError = '';
-    uploadNextFile();
+    updateBatchUploadProgress(true, '准备上传 ' + arr.length + ' 个文件...', false);
+    pumpUploadPool();
   }
 
   function startUploadFiles(fileList) {
@@ -2048,7 +2119,13 @@ h1{
     if (!upState.running) { return; }
     clearUploadStallTimer();
     upState.cancelled = true;
-    if (upState.xhr) {
+    var active = upState.activeXhrs ? upState.activeXhrs.slice(0) : [];
+    if (active.length > 0) {
+      var i;
+      for (i = 0; i < active.length; i++) {
+        try { active[i].abort(); } catch (e) {}
+      }
+    } else if (upState.xhr) {
       try { upState.xhr.abort(); } catch (e) {}
     } else {
       finishUploadQueue();
@@ -3004,12 +3081,12 @@ h1{
 
     var vw = window.innerWidth || (document.documentElement ? document.documentElement.clientWidth : 320);
     var isNarrow = vw <= 600;
-    var stripW = stripEl.clientWidth || (vw - (isNarrow ? 132 : 156));
-    var curW = isNarrow ? 48 : 58;
-    var slotStep = isNarrow ? 42 : 52;
+    var stripW = stripEl.clientWidth || (vw - (isNarrow ? 12 : 16));
+    var curW = isNarrow ? 58 : 68;
+    var slotStep = isNarrow ? 38 : 46;
     var radius = Math.floor(Math.floor((stripW - curW) / 2) / slotStep);
     if (radius < 1) { radius = 1; }
-    if (radius > 4) { radius = 4; }
+    if (radius > 8) { radius = 8; }
 
     var offset;
     for (offset = -radius; offset <= radius; offset++) {
@@ -3025,7 +3102,7 @@ h1{
           var slotBtn = document.createElement('button');
           slotBtn.type = 'button';
           slotBtn.className = isCurrent ? 'strip-slot is-current' : 'strip-slot';
-          slotBtn.title = (idx + 1) + ' / ' + previewFiles.length + ' · ' + target.fileName;
+          slotBtn.title = (idx + 1) + '/' + previewFiles.length;
           slotBtn.setAttribute('aria-label', target.fileName);
           if (target.isImage) {
             var safeThumb = String(target.thumbUrl || target.url || '').replace(/["\\]/g, '');
@@ -3070,7 +3147,7 @@ h1{
 
     el('stage-save').href = item.downloadUrl;
     el('stage-save').setAttribute('download', item.fileName);
-    el('stage-index').textContent = (stagePos + 1) + ' / ' + previewFiles.length + ' · ' + item.fileName;
+    el('stage-index').textContent = (stagePos + 1) + '/' + previewFiles.length;
     saveLastViewedItem(item);
     renderStageStrip();
     if (stageInfoOpen) {
@@ -3394,50 +3471,30 @@ h1{
   };
 
   var screenEl = el('screen');
-  screenEl.ontouchstart = function (e) {
-    if (!e || !e.touches || !e.touches.length) { return; }
-    didSwipe = false;
-    touchStartX = e.touches[0].clientX;
-    touchStartY = e.touches[0].clientY;
-  };
-  screenEl.ontouchend = function (e) {
-    if (!e || !e.changedTouches || !e.changedTouches.length) { return; }
-    var dx = e.changedTouches[0].clientX - touchStartX;
-    var dy = e.changedTouches[0].clientY - touchStartY;
-    if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy)) {
-      didSwipe = true;
-      showStageAt(stagePos + (dx < 0 ? 1 : -1));
-      if (e.preventDefault) { e.preventDefault(); }
-    }
-  };
   screenEl.onclick = function (e) {
     var ev = e || window.event;
     if (ev && ev.target && ev.target.id === 'video-player') { return; }
-    if (didSwipe) {
-      didSwipe = false;
-      return;
-    }
     var st = el('stage');
     var rect = screenEl.getBoundingClientRect ? screenEl.getBoundingClientRect() : null;
     var w = rect ? rect.width : (screenEl.clientWidth || window.innerWidth || 1);
-    var h = rect ? rect.height : (screenEl.clientHeight || window.innerHeight || 1);
     var x = rect && typeof ev.clientX === 'number' ? (ev.clientX - rect.left) : (w / 2);
-    var y = rect && typeof ev.clientY === 'number' ? (ev.clientY - rect.top) : (h / 2);
-    var isHidden = st.className === 'clean';
 
-    if (isHidden) {
-      var inCenterX = x >= w * 0.2 && x <= w * 0.8;
-      var inCenterY = y >= h * 0.18 && y <= h * 0.82;
-      if (inCenterX && inCenterY) {
-        st.className = '';
-        renderStageStrip();
-      }
+    if (x < w * 0.3) {
+      showStageAt(stagePos - 1);
+      return;
+    }
+    if (x > w * 0.7) {
+      showStageAt(stagePos + 1);
       return;
     }
 
-    // Bars visible -> tap anywhere on non-toolbar image area to hide bars and info popover
-    setStageInfoOpen(false);
-    st.className = 'clean';
+    if (st.className === 'clean') {
+      st.className = '';
+      renderStageStrip();
+    } else {
+      setStageInfoOpen(false);
+      st.className = 'clean';
+    }
   };
 
   document.onkeydown = function (e) {

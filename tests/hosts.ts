@@ -499,7 +499,92 @@ function testIos7MediaLibraryRouting(sampleDir: string): void {
     assert.equal(delMissing.status, 500);
 
     ctx.TransferHost.stop();
-    console.log('iOS 7 media routing OK: inbox staging, Photos+albums, Videos.app, fallback, plain file, mkdir->album, synced album list/delete, system notify');
+
+    // 9. Zero-Base64 streaming upload via bodyFilePath + __ios7MoveFile + __ios7EnqueueMediaImport (strict FIFO order)
+    let streamHandler: ((req: any) => any) | null = null;
+    const queuedImports: Array<{ stagedPath: string; fileName: string; albumName: string; routeKind: string; bytes: Buffer }> = [];
+    let writeB64Calls = 0;
+    const streamCtx = vm.createContext({
+      __ios7Log: () => {},
+      __ios7GetLanIp: () => '192.168.1.42',
+      __ios7IsUserToggle: () => false,
+      __ios7OpenUrl: () => true,
+      __ios7SetTimeout: () => ++timerSeq,
+      __ios7ClearTimeout: () => {},
+      __ios7GetBaseDir: () => baseDir.split(path.sep).join('/'),
+      __ios7StatFile: (p: string) => {
+        if (!fs.existsSync(p)) {
+          return { exists: false, isDirectory: false, isFile: false, size: 0, mtimeMs: 0 };
+        }
+        const st = fs.statSync(p);
+        return { exists: true, isDirectory: st.isDirectory(), isFile: st.isFile(), size: st.size, mtimeMs: st.mtimeMs };
+      },
+      __ios7ListFiles: () => [],
+      __ios7Mkdirp: (dirPath: string) => {
+        fs.mkdirSync(dirPath, { recursive: true });
+        return true;
+      },
+      __ios7WriteFileBase64: () => {
+        writeB64Calls++;
+        throw new Error('Base64 write must not be called for streaming bodyFilePath uploads');
+      },
+      __ios7MoveFile: (src: string, dest: string, append: boolean) => {
+        const data = fs.readFileSync(src);
+        fs.writeFileSync(dest, data, { flag: append ? 'a' : 'w' });
+        fs.unlinkSync(src);
+        return true;
+      },
+      __ios7EnqueueMediaImport: (stagedPath: string, fileName: string, albumName: string, routeKind: string) => {
+        const bytes = fs.readFileSync(stagedPath);
+        queuedImports.push({ stagedPath, fileName, albumName, routeKind, bytes });
+        return { ok: true, queued: true, target: routeKind === 'videos' ? 'videos' : 'photos', album: albumName };
+      },
+      __ios7DeleteFile: (p: string) => {
+        if (fs.existsSync(p)) fs.unlinkSync(p);
+        return true;
+      },
+      __ios7HttpStart: (port: number, handler: (req: any) => any) => {
+        streamHandler = handler;
+        return port || 8787;
+      },
+      __ios7HttpStop: () => {
+        streamHandler = null;
+      }
+    });
+    vm.runInContext(code, streamCtx);
+    streamCtx.TransferHost.start({ isUserToggle: false, rootDir: sampleDir, port: 8787 });
+    for (const [name, marker] of [['IMG_001.JPG', 'AAA'], ['IMG_002.JPG', 'BBB'], ['IMG_001.JPG', 'CCC']] as const) {
+      const tmpIn = path.join(baseDir, `stream-${Math.random().toString(16).slice(2)}.part`);
+      fs.writeFileSync(tmpIn, Buffer.from(marker));
+      const res = streamHandler!({
+        method: 'POST',
+        url: `/api/upload?name=${name}&folder=${encodeURIComponent('京都')}&append=0&final=1`,
+        path: '/api/upload',
+        query: `name=${name}&folder=${encodeURIComponent('京都')}&append=0&final=1`,
+        headers: {},
+        bodyText: '',
+        bodyBase64: '',
+        bodyFilePath: tmpIn,
+        remoteAddress: '192.168.1.10'
+      });
+      assert.equal(res.status, 200);
+      const body = JSON.parse(res.bodyText);
+      assert.equal(body.ok, true);
+      assert.equal(body.queued, true);
+      assert.equal(body.target, 'photos');
+      assert.equal(body.album, '京都');
+      assert(!fs.existsSync(tmpIn));
+    }
+    assert.equal(writeB64Calls, 0);
+    assert.equal(queuedImports.length, 3);
+    assert.equal(new Set(queuedImports.map(q => q.stagedPath)).size, 3, 'Each queued file must have a unique staged path');
+    assert.deepEqual(
+      queuedImports.map(q => q.bytes.toString()),
+      ['AAA', 'BBB', 'CCC']
+    );
+    streamCtx.TransferHost.stop();
+
+    console.log('iOS 7 media routing OK: inbox staging, Photos+albums, Videos.app, fallback, plain file, mkdir->album, synced album list/delete, system notify, zero-Base64 FIFO queue');
   } finally {
     fs.rmSync(baseDir, { recursive: true, force: true });
   }

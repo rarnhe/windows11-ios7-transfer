@@ -62,6 +62,7 @@ export interface WriteChunkResult {
   relPath: string;
   target?: 'photos' | 'videos' | 'file';
   album?: string;
+  queued?: boolean;
 }
 
 export interface SyncedAlbumDTO {
@@ -91,7 +92,8 @@ export interface CatalogPort {
     relFolder: string,
     fileName: string,
     tempFilePath: string,
-    append: boolean
+    append: boolean,
+    isFinal?: boolean
   ): WriteChunkResult & { appendTargetPath?: string };
   createFolder?(relFolder: string): string;
   deleteItem?(item: SharedItem): boolean;

@@ -51,7 +51,7 @@ async function streamRequestToFile(
   };
   resetIdle();
   req.on('data', resetIdle);
-  const ws = fs.createWriteStream(filePath, { flags });
+  const ws = fs.createWriteStream(filePath, { flags, highWaterMark: 256 * 1024 });
   const closed = new Promise<void>(resolve => {
     ws.once('close', () => resolve());
   });
@@ -209,7 +209,6 @@ export function build(
               }
               return;
             }
-            refresh();
             const relPath = cleanFolder ? `${cleanFolder}/${finalName}` : finalName;
             return txt(200, res, JSON.stringify({ ok: true, fileName: finalName, relPath }), JSON_MIME);
           }
@@ -230,9 +229,6 @@ export function build(
             return;
           }
 
-          if (isFinal) {
-            refresh();
-          }
           const relPath = cleanFolder ? `${cleanFolder}/${finalName}` : finalName;
           return txt(200, res, JSON.stringify({ ok: true, fileName: finalName, relPath }), JSON_MIME);
         }
@@ -387,7 +383,8 @@ export function build(
   });
 
   server.once('close', () => clearTimeout(closing));
-  server.maxConnections = 24;
+  server.on('connection', sock => { sock.setNoDelay(true); });
+  server.maxConnections = 64;
   server.requestTimeout = 0;
   server.headersTimeout = 15000;
 

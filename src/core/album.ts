@@ -61,8 +61,8 @@ export function startShareSession(deps: ShareSessionDeps, opts: ShareSessionOpti
         }
       : undefined,
     commitUploadFile: deps.catalog.commitUploadFile
-      ? function (relFolder: string, fileName: string, tempFilePath: string, append: boolean) {
-          return deps.catalog.commitUploadFile!(relFolder, fileName, tempFilePath, append);
+      ? function (relFolder: string, fileName: string, tempFilePath: string, append: boolean, isFinal?: boolean) {
+          return deps.catalog.commitUploadFile!(relFolder, fileName, tempFilePath, append, isFinal);
         }
       : undefined,
     createFolder: deps.catalog.createFolder

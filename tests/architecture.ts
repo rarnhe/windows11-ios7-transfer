@@ -220,28 +220,39 @@ function testClassicJScriptCompilerAndSharedCodecs(): void {
     'assets/index.html lightbox must open in-page fullscreen with floating controls hidden'
   );
   assert(
-    indexHtml.includes('inCenterX && inCenterY') &&
+    indexHtml.includes('id="stage-close"') &&
+      !indexHtml.includes('‹ 返回') &&
+      indexHtml.includes("el('stage-index').textContent = (stagePos + 1) + '/' + previewFiles.length") &&
+      indexHtml.includes('x < w * 0.3') &&
+      indexHtml.includes('x > w * 0.7') &&
+      !indexHtml.includes('ontouchstart') &&
+      !indexHtml.includes('ontouchend') &&
       !indexHtml.includes('edgeTop') &&
       !indexHtml.includes('edgeBottom') &&
       !indexHtml.includes('sideZone') &&
       !indexHtml.includes('id="play"') &&
       !indexHtml.includes('id="btn-slideshow"'),
-    'assets/index.html lightbox must toggle bars on center tap and remove edge-only reveal, side page turn, and slideshow button'
+    'assets/index.html lightbox must use < icon, 2/100 counter, left/right click turn, center toggle, and remove swipe/slideshow'
   );
   assert(
     indexHtml.includes('id="stage-info-btn"') &&
+      indexHtml.includes('id="stage-save"') &&
+      indexHtml.includes('id="stage-del"') &&
+      indexHtml.includes('stage-icon-btn') &&
       indexHtml.includes('id="stage-info-pop"') &&
       indexHtml.includes('renderStageInfo'),
-    'assets/index.html lightbox must show image info popover from top-right button'
+    'assets/index.html top-right bar must show monochrome wireframe info, download, and delete icons with info popover'
   );
   assert(
-    indexHtml.includes('id="stage-save"') &&
-      indexHtml.includes('id="stage-strip"') &&
-      indexHtml.includes('id="stage-del"') &&
+    indexHtml.includes('id="stage-strip"') &&
       indexHtml.includes('renderStageStrip') &&
       indexHtml.includes('strip-slot is-empty') &&
-      indexHtml.includes('is-current'),
-    'assets/index.html bottom bar must place download left, delete right, and symmetric centered thumbnail filmstrip in the middle'
+      indexHtml.includes('is-current') &&
+      indexHtml.includes('width:60px') &&
+      indexHtml.includes('UPLOAD_CONCURRENCY_WIN') &&
+      indexHtml.includes('16 * 1024 * 1024') &&
+      indexHtml.includes('pumpUploadPool'),
+    'assets/index.html bottom bar must be full-width centered wider-current filmstrip and include fast upload pool'
   );
   assert(
     indexHtml.includes('id="resume-bar"') &&

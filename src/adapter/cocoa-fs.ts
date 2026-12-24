@@ -33,21 +33,31 @@ export interface NativeIos7MediaResult {
   target?: string;
   album?: string;
   assetUrl?: string;
+  queued?: boolean;
   error?: string;
 }
 
 declare function __ios7ListFiles(dirPath: string): NativeIos7FileEntry[];
 declare function __ios7StatFile(path: string): NativeIos7StatResult;
 declare function __ios7WriteFileBase64(path: string, b64: string, append: boolean): boolean;
+declare function __ios7MoveFile(srcPath: string, destPath: string, append: boolean): boolean;
 declare function __ios7Mkdirp(path: string): boolean;
 declare function __ios7DeleteFile(path: string): boolean;
 declare function __ios7GetBaseDir(): string;
 declare function __ios7SaveToPhotos(filePath: string, albumName: string, isVideo: boolean): NativeIos7MediaResult;
 declare function __ios7SaveToVideos(filePath: string, fileName: string, albumName: string): NativeIos7MediaResult;
+declare function __ios7EnqueueMediaImport(
+  stagedPath: string,
+  fileName: string,
+  albumName: string,
+  routeKind: string
+): NativeIos7MediaResult;
 declare function __ios7CreatePhotoAlbum(albumName: string): NativeIos7MediaResult;
 declare function __ios7ListSyncedAlbums(): SyncedAlbumDTO[];
 declare function __ios7DeleteSyncedAlbum(albumId: string, albumName: string): DeleteSyncedAlbumResult;
 declare function __ios7NotifyUploadComplete(title: string, message: string, album?: string): boolean;
+
+var stagedSeq = 0;
 
 function normalizeRoot(dirPath: string): string {
   var s = String(dirPath || '/var/mobile/Media/DCIM');
@@ -81,6 +91,14 @@ function makeStagedFileName(cleanFolder: string, safeName: string): string {
   if (cleanStem.length > 48) cleanStem = cleanStem.slice(0, 48);
   var nameHash = computeItemId(cleanFolder + '/' + safeName, safeName.length, 0).slice(0, 8);
   return folderHash + '-' + nameHash + '-' + cleanStem + ext;
+}
+
+function makeUniqueStagedFileName(cleanFolder: string, safeName: string): string {
+  stagedSeq += 1;
+  var base = makeStagedFileName(cleanFolder, safeName);
+  var ext = getExtension(base);
+  var stem = ext ? base.slice(0, base.length - ext.length) : base;
+  return stem + '-q' + String(new Date().getTime()) + '-' + String(stagedSeq) + ext;
 }
 
 export function createIos7Catalog(rootDir: string, shareTitle?: string): CatalogPort {
@@ -264,6 +282,135 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
     return { fileName: finalName, relPath: finalRelPath, target: 'file' };
   }
 
+  function commitUpload(
+    relFolder: string,
+    fileName: string,
+    tempFilePath: string,
+    append: boolean,
+    isFinal?: boolean
+  ): WriteChunkResult & { appendTargetPath?: string } {
+    if (typeof __ios7MoveFile !== 'function') {
+      throw new Error('__ios7MoveFile unavailable');
+    }
+    var cleanFolder = sanitizeRelPath(relFolder);
+    var safeName = sanitizeUploadFileName(fileName);
+    var relPath = cleanFolder ? cleanFolder + '/' + safeName : safeName;
+    var finalFlag = isFinal === undefined ? true : Boolean(isFinal);
+    var kind = classifyMediaKind(safeName);
+    var hasPhotos = typeof __ios7SaveToPhotos === 'function';
+    var hasVideos = typeof __ios7SaveToVideos === 'function';
+    var hasEnqueue = typeof __ios7EnqueueMediaImport === 'function';
+
+    var route: 'photos-image' | 'photos-video' | 'videos' | 'file' = 'file';
+    if (kind === 'image' && (hasPhotos || hasEnqueue)) {
+      route = 'photos-image';
+    } else if (kind === 'video') {
+      if (!cleanFolder && (hasVideos || hasEnqueue)) {
+        route = 'videos';
+      } else if (cleanFolder && (hasPhotos || hasEnqueue)) {
+        route = 'photos-video';
+      } else if (hasVideos || hasEnqueue) {
+        route = 'videos';
+      }
+    }
+
+    if (route !== 'file') {
+      var inboxDir = getInboxDir();
+      if (typeof __ios7Mkdirp === 'function') {
+        __ios7Mkdirp(inboxDir);
+      }
+      var uniqueStagedPath = inboxDir + '/' + makeUniqueStagedFileName(cleanFolder, safeName);
+      if (!append && finalFlag) {
+        if (!__ios7MoveFile(tempFilePath, uniqueStagedPath, false)) {
+          throw new Error('Failed to stage media file: ' + uniqueStagedPath);
+        }
+      } else {
+        var stagedPath = inboxDir + '/' + makeStagedFileName(cleanFolder, safeName);
+        if (!__ios7MoveFile(tempFilePath, stagedPath, append)) {
+          throw new Error('Failed to append staged media file: ' + stagedPath);
+        }
+        if (!finalFlag) {
+          return { fileName: safeName, relPath: relPath };
+        }
+        if (!__ios7MoveFile(stagedPath, uniqueStagedPath, false)) {
+          throw new Error('Failed to finalize staged media file: ' + uniqueStagedPath);
+        }
+      }
+
+      var effectiveTarget: 'photos' | 'videos' = route === 'videos' ? 'videos' : 'photos';
+      if (hasEnqueue) {
+        var enqRes = __ios7EnqueueMediaImport(uniqueStagedPath, safeName, cleanFolder, route);
+        if (!enqRes || !enqRes.ok) {
+          if (typeof __ios7DeleteFile === 'function') {
+            try { __ios7DeleteFile(uniqueStagedPath); } catch (_de) {}
+          }
+          var enqErr = enqRes && enqRes.error ? String(enqRes.error) : 'Failed to enqueue media import';
+          throw new Error(enqErr);
+        }
+        if (enqRes.target === 'videos') effectiveTarget = 'videos';
+        else if (enqRes.target === 'photos') effectiveTarget = 'photos';
+        var enqOut: WriteChunkResult = {
+          fileName: safeName,
+          relPath: relPath,
+          target: effectiveTarget,
+          queued: Boolean(enqRes.queued)
+        };
+        if (cleanFolder) enqOut.album = cleanFolder;
+        return enqOut;
+      }
+
+      var mediaRes: NativeIos7MediaResult | null = null;
+      try {
+        if (route === 'photos-image') {
+          effectiveTarget = 'photos';
+          mediaRes = __ios7SaveToPhotos(uniqueStagedPath, cleanFolder, false);
+        } else if (route === 'videos') {
+          effectiveTarget = 'videos';
+          mediaRes = __ios7SaveToVideos(uniqueStagedPath, safeName, cleanFolder);
+        } else {
+          effectiveTarget = 'photos';
+          mediaRes = __ios7SaveToPhotos(uniqueStagedPath, cleanFolder, true);
+        }
+      } finally {
+        if (typeof __ios7DeleteFile === 'function') {
+          try { __ios7DeleteFile(uniqueStagedPath); } catch (_e2) {}
+        }
+      }
+      if (!mediaRes || !mediaRes.ok) {
+        var mErr = mediaRes && mediaRes.error ? String(mediaRes.error) : 'Media library import failed';
+        throw new Error(mErr);
+      }
+      if (mediaRes.target === 'videos') effectiveTarget = 'videos';
+      else if (mediaRes.target === 'photos') effectiveTarget = 'photos';
+      var syncOut: WriteChunkResult = {
+        fileName: safeName,
+        relPath: relPath,
+        target: effectiveTarget
+      };
+      if (cleanFolder) syncOut.album = cleanFolder;
+      return syncOut;
+    }
+
+    var targetDir = joinPosixUnderRoot(cleanRoot, cleanFolder);
+    if (typeof __ios7Mkdirp === 'function') {
+      __ios7Mkdirp(targetDir);
+    }
+    var finalName = safeName;
+    if (!append && typeof __ios7StatFile === 'function') {
+      finalName = nextCollisionFreeName(safeName, function (candidate: string) {
+        var candidatePath = targetDir === '/' ? '/' + candidate : targetDir + '/' + candidate;
+        var st = __ios7StatFile(candidatePath);
+        return Boolean(st && st.exists);
+      });
+    }
+    var destFull = targetDir === '/' ? '/' + finalName : targetDir + '/' + finalName;
+    if (!__ios7MoveFile(tempFilePath, destFull, append)) {
+      throw new Error('Failed to commit uploaded file: ' + destFull);
+    }
+    var finalRelPath = cleanFolder ? cleanFolder + '/' + finalName : finalName;
+    return { fileName: finalName, relPath: finalRelPath, target: 'file' };
+  }
+
   function mkdirRel(relFolder: string): string {
     var cleanFolder = sanitizeRelPath(relFolder);
     if (!cleanFolder) throw new Error('Invalid folder name');
@@ -341,9 +488,10 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
       return false;
     },
     canWrite: function () {
-      return typeof __ios7WriteFileBase64 === 'function';
+      return typeof __ios7WriteFileBase64 === 'function' || typeof __ios7MoveFile === 'function';
     },
     writeFileChunk: writeChunk,
+    commitUploadFile: typeof __ios7MoveFile === 'function' ? commitUpload : undefined,
     createFolder: mkdirRel,
     deleteItem: removeItem,
     listSyncedAlbums: listSyncedAlbums,

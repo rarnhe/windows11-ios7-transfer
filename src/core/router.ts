@@ -28,7 +28,8 @@ export interface SimpleRouterOptions {
     relFolder: string,
     fileName: string,
     tempFilePath: string,
-    append: boolean
+    append: boolean,
+    isFinal?: boolean
   ) => WriteChunkResult & { appendTargetPath?: string };
   createFolder?: (relFolder: string) => string;
   deleteItem?: (item: SharedItem) => boolean;
@@ -81,18 +82,26 @@ export function createSimpleShareRouter(opts: SimpleRouterOptions): (req: ShareR
 
         if (req.bodyFilePath && opts.commitUploadFile) {
           try {
-            var committed = opts.commitUploadFile(cleanFolder, cleanName, req.bodyFilePath, isAppend);
-            if (isFinal && !committed.appendTargetPath) {
-              refresh();
-            }
+            var committed = opts.commitUploadFile(cleanFolder, cleanName, req.bodyFilePath, isAppend, isFinal);
+            var commitPayload: {
+              ok: boolean;
+              fileName: string;
+              relPath: string;
+              target?: string;
+              album?: string;
+              queued?: boolean;
+            } = {
+              ok: true,
+              fileName: committed.fileName,
+              relPath: committed.relPath
+            };
+            if (committed.target) commitPayload.target = committed.target;
+            if (committed.album) commitPayload.album = committed.album;
+            if (committed.queued) commitPayload.queued = true;
             return {
               status: 200,
               headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
-              bodyText: toJsonEs3({
-                ok: true,
-                fileName: committed.fileName,
-                relPath: committed.relPath
-              }),
+              bodyText: toJsonEs3(commitPayload),
               appendTargetPath: committed.appendTargetPath || ''
             };
           } catch (commitErr) {
@@ -118,15 +127,13 @@ export function createSimpleShareRouter(opts: SimpleRouterOptions): (req: ShareR
           : '';
         try {
           var saved = opts.writeFileChunk(cleanFolder, cleanName, b64, isAppend, isFinal);
-          if (isFinal) {
-            refresh();
-          }
           var respPayload: {
             ok: boolean;
             fileName: string;
             relPath: string;
             target?: string;
             album?: string;
+            queued?: boolean;
           } = {
             ok: true,
             fileName: saved.fileName,
@@ -134,6 +141,7 @@ export function createSimpleShareRouter(opts: SimpleRouterOptions): (req: ShareR
           };
           if (saved.target) respPayload.target = saved.target;
           if (saved.album) respPayload.album = saved.album;
+          if (saved.queued) respPayload.queued = true;
           return {
             status: 200,
             headers: securityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
