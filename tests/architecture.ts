@@ -239,9 +239,25 @@ function testClassicJScriptCompilerAndSharedCodecs(): void {
       indexHtml.includes('id="stage-save"') &&
       indexHtml.includes('id="stage-del"') &&
       indexHtml.includes('stage-icon-btn') &&
+      indexHtml.includes('background:transparent;border:none;') &&
+      indexHtml.includes('r="8"') &&
+      indexHtml.includes('stroke-width="1.8"') &&
       indexHtml.includes('id="stage-info-pop"') &&
       indexHtml.includes('renderStageInfo'),
-    'assets/index.html top-right bar must show monochrome wireframe info, download, and delete icons with info popover'
+    'assets/index.html top-right bar must show unified borderless monochrome wireframe info, download, and delete icons with info popover'
+  );
+  const daemonSource = fs.readFileSync(path.resolve(process.cwd(), 'src/native/daemon/main.m'), 'utf8');
+  assert(
+    daemonSource.includes('@"kind": @"movie"') && !daemonSource.includes('@"kind": @"music-video"'),
+    'src/native/daemon/main.m must import single videos as movie instead of music-video'
+  );
+  const photosHelperSource = fs.readFileSync(path.resolve(process.cwd(), 'src/native/photos/TransferPhotos.m'), 'utf8');
+  assert(
+    photosHelperSource.includes('RemoveAssetFromAlbum') &&
+      photosHelperSource.includes('IsAssetInAlbum') &&
+      photosHelperSource.includes('IsSpecificCameraRollPredicate') &&
+      photosHelperSource.includes('albKind == 1613'),
+    'src/native/photos/TransferPhotos.m must exclude synced album assets from cameraRollAlbum (1613)'
   );
   assert(
     indexHtml.includes('id="stage-strip"') &&

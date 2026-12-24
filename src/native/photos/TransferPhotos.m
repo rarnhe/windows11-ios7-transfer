@@ -216,13 +216,26 @@ static NSPredicate *ExtractFetchPredicateFromAlbum(id albumObj) {
     return nil;
 }
 
+static BOOL IsSpecificCameraRollPredicate(NSPredicate *pred) {
+    if (!pred) return NO;
+    NSString *fmt = [pred predicateFormat] ?: @"";
+    if (fmt.length == 0) return NO;
+    if ([fmt rangeOfString:@"savedAssetType" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+    if ([fmt rangeOfString:@"directory" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+    return NO;
+}
+
 static NSPredicate *FindFetchingAlbumPredicate(id pl, NSManagedObjectContext *moc, int kind) {
-    if (kind == 1600) {
+    if (kind == 1600 || kind == 1613) {
         SEL crSel = NSSelectorFromString(@"cameraRollAlbum");
         if (pl && [pl respondsToSelector:crSel]) {
             id cr = ((id (*)(id, SEL))[pl methodForSelector:crSel])(pl, crSel);
             NSPredicate *p = ExtractFetchPredicateFromAlbum(cr);
-            if (p) return p;
+            if (p && IsSpecificCameraRollPredicate(p)) return p;
+        }
+        // Never fall back to kind=1600 ("All Photos", complete != 0) on iOS 7.
+        if (kind == 1600) {
+            return nil;
         }
     }
     if (!moc) return nil;
@@ -237,7 +250,7 @@ static NSPredicate *FindFetchingAlbumPredicate(id pl, NSManagedObjectContext *mo
         NSArray *res = [moc executeFetchRequest:req error:&err];
         if (!err && res.count > 0) {
             NSPredicate *p = ExtractFetchPredicateFromAlbum(res[0]);
-            if (p) return p;
+            if (p && (kind != 1613 || IsSpecificCameraRollPredicate(p))) return p;
         }
     }
     return nil;
@@ -254,13 +267,16 @@ static void SetAssetSavedTypeValue(NSManagedObject *asset, short val) {
 }
 
 static short ResolveSyncedSavedAssetType(id pl, NSManagedObjectContext *moc, NSManagedObject *asset, NSPredicate **outCamRollPred) {
-    NSPredicate *camRollPred = FindFetchingAlbumPredicate(pl, moc, 1600);
+    NSPredicate *camRollPred = FindFetchingAlbumPredicate(pl, moc, 1613);
+    if (camRollPred && !IsSpecificCameraRollPredicate(camRollPred)) {
+        camRollPred = nil;
+    }
     NSPredicate *photoLibPred = FindFetchingAlbumPredicate(pl, moc, 1605);
     if (outCamRollPred) {
         *outCamRollPred = camRollPred;
     }
 
-    PhotosHelperLog([NSString stringWithFormat:@"Predicates: cameraRoll(1600)=[%@] photoLib(1605)=[%@]",
+    PhotosHelperLog([NSString stringWithFormat:@"Predicates: cameraRoll=[%@] photoLib(1605)=[%@]",
                      camRollPred ? camRollPred.predicateFormat : @"nil",
                      photoLibPred ? photoLibPred.predicateFormat : @"nil"]);
 
@@ -481,6 +497,59 @@ static NSManagedObject *FindAssetInContext(id pl, NSManagedObjectContext *moc, N
     return asset;
 }
 
+static BOOL IsAssetInAlbum(id albumObj, NSManagedObject *asset) {
+    if (!albumObj || !asset) return NO;
+    SEL assetsSel = NSSelectorFromString(@"assets");
+    id assetsRel = nil;
+    if ([albumObj isKindOfClass:[NSManagedObject class]] && ((NSManagedObject *)albumObj).entity.relationshipsByName[@"assets"]) {
+        assetsRel = [(NSManagedObject *)albumObj valueForKey:@"assets"];
+    } else if ([albumObj respondsToSelector:assetsSel]) {
+        assetsRel = ((id (*)(id, SEL))[albumObj methodForSelector:assetsSel])(albumObj, assetsSel);
+    }
+    if (!assetsRel) return NO;
+    if ([assetsRel isKindOfClass:[NSOrderedSet class]]) {
+        return [(NSOrderedSet *)assetsRel containsObject:asset];
+    }
+    if ([assetsRel isKindOfClass:[NSSet class]]) {
+        return [(NSSet *)assetsRel containsObject:asset];
+    }
+    if ([assetsRel isKindOfClass:[NSArray class]]) {
+        return [(NSArray *)assetsRel containsObject:asset];
+    }
+    return NO;
+}
+
+static BOOL RemoveAssetFromAlbum(id albumObj, NSManagedObject *asset) {
+    if (!albumObj || !asset) return YES;
+    SEL removeAssetSel = NSSelectorFromString(@"removeAsset:");
+    SEL updateCountSel = NSSelectorFromString(@"updateCachedCount");
+    BOOL hadAsset = IsAssetInAlbum(albumObj, asset);
+    if ([albumObj respondsToSelector:removeAssetSel]) {
+        ((void (*)(id, SEL, id))[albumObj methodForSelector:removeAssetSel])(albumObj, removeAssetSel, asset);
+    }
+    if (IsAssetInAlbum(albumObj, asset) && [albumObj isKindOfClass:[NSManagedObject class]]) {
+        NSManagedObject *albMo = (NSManagedObject *)albumObj;
+        if (albMo.entity.relationshipsByName[@"assets"]) {
+            id relVal = [albMo valueForKey:@"assets"];
+            if ([relVal isKindOfClass:[NSOrderedSet class]]) {
+                NSMutableOrderedSet *m = [albMo mutableOrderedSetValueForKey:@"assets"];
+                if (m && [m containsObject:asset]) {
+                    [m removeObject:asset];
+                }
+            } else if ([relVal isKindOfClass:[NSSet class]]) {
+                NSMutableSet *m = [albMo mutableSetValueForKey:@"assets"];
+                if (m) {
+                    [m removeObject:asset];
+                }
+            }
+        }
+    }
+    if (hadAsset && [albumObj respondsToSelector:updateCountSel]) {
+        ((void (*)(id, SEL))[albumObj methodForSelector:updateCountSel])(albumObj, updateCountSel);
+    }
+    return !IsAssetInAlbum(albumObj, asset);
+}
+
 static NSDictionary *HandleMoveOp(NSString *reqId, NSDictionary *req) {
     NSString *assetUrlStr = [req[@"assetUrl"] isKindOfClass:[NSString class]] ? req[@"assetUrl"] : @"";
     NSString *albumName = [req[@"albumName"] isKindOfClass:[NSString class]] ? req[@"albumName"] : @"";
@@ -528,6 +597,33 @@ static NSDictionary *HandleMoveOp(NSString *reqId, NSDictionary *req) {
             id fnObj = assetAttrs[@"filename"] ? [asset valueForKey:@"filename"] : nil;
             PhotosHelperLog([NSString stringWithFormat:@"Found asset before move: savedAssetType=%@ dir=%@ file=%@ (attempt %d)",
                              beforeTypeObj ?: @"?", dirObj ?: @"?", fnObj ?: @"?", attempt + 1]);
+
+            id camRoll = ([pl respondsToSelector:cameraRollSel])
+                ? ((id (*)(id, SEL))[pl methodForSelector:cameraRollSel])(pl, cameraRollSel)
+                : nil;
+            NSManagedObject *camRollMo = [camRoll isKindOfClass:[NSManagedObject class]] ? (NSManagedObject *)camRoll : nil;
+            if (camRoll) {
+                id crKind = (camRollMo && camRollMo.entity.attributesByName[@"kind"]) ? [camRollMo valueForKey:@"kind"] : @"?";
+                id crTitle = (camRollMo && camRollMo.entity.attributesByName[@"title"]) ? [camRollMo valueForKey:@"title"] : @"?";
+                PhotosHelperLog([NSString stringWithFormat:@"cameraRollAlbum: class=%@ kind=%@ title=%@ containsAsset=%@",
+                                 NSStringFromClass([camRoll class]), crKind ?: @"?", crTitle ?: @"?",
+                                 IsAssetInAlbum(camRoll, asset) ? @"YES" : @"NO"]);
+            }
+
+            if (asset.entity.relationshipsByName[@"albums"]) {
+                id albRelObj = [asset valueForKey:@"albums"];
+                NSMutableArray *albDesc = [NSMutableArray array];
+                if ([albRelObj isKindOfClass:[NSSet class]] || [albRelObj isKindOfClass:[NSOrderedSet class]]) {
+                    for (id albObj in albRelObj) {
+                        if (![albObj isKindOfClass:[NSManagedObject class]]) continue;
+                        NSManagedObject *mo = (NSManagedObject *)albObj;
+                        id ak = mo.entity.attributesByName[@"kind"] ? [mo valueForKey:@"kind"] : @"?";
+                        id at = mo.entity.attributesByName[@"title"] ? [mo valueForKey:@"title"] : @"?";
+                        [albDesc addObject:[NSString stringWithFormat:@"%@:%@", ak ?: @"?", at ?: @""]];
+                    }
+                }
+                PhotosHelperLog([NSString stringWithFormat:@"Asset albums before move: [%@]", [albDesc componentsJoinedByString:@", "]]);
+            }
 
             NSEntityDescription *albumEnt = FindAlbumEntity(moc);
             NSManagedObject *syncedAlbum = nil;
@@ -599,7 +695,29 @@ static NSDictionary *HandleMoveOp(NSString *reqId, NSDictionary *req) {
             SetAssetSavedTypeValue(asset, chosenType);
             PhotosHelperLog([NSString stringWithFormat:@"Selected synced savedAssetType=%d for '%@'", (int)chosenType, albumName]);
 
-            // Remove asset from Camera Roll (kind=1600) or same-named regular album (kind=2)
+            // Remove asset directly from cameraRollAlbum (kind=1613) and any matching kind=1613 album
+            if (camRoll) {
+                RemoveAssetFromAlbum(camRoll, asset);
+            }
+            NSMutableArray *extraCamRollAlbums = [NSMutableArray array];
+            if (albumEnt) {
+                NSFetchRequest *crReq = [[NSFetchRequest alloc] init];
+                crReq.entity = albumEnt;
+                crReq.predicate = [NSPredicate predicateWithFormat:@"kind == %d", 1613];
+                NSError *crErr = nil;
+                NSArray *crAlbums = [moc executeFetchRequest:crReq error:&crErr];
+                if (!crErr && crAlbums) {
+                    for (id crObj in crAlbums) {
+                        if (![crObj isKindOfClass:[NSManagedObject class]]) continue;
+                        NSManagedObject *crMo = (NSManagedObject *)crObj;
+                        if (camRollMo && [crMo.objectID isEqual:camRollMo.objectID]) continue;
+                        [extraCamRollAlbums addObject:crMo];
+                        RemoveAssetFromAlbum(crMo, asset);
+                    }
+                }
+            }
+
+            // Remove asset from Camera Roll (1613/1600) or same-named regular album (kind=2)
             if (asset.entity.relationshipsByName[@"albums"]) {
                 id existingAlbumsObj = [asset valueForKey:@"albums"];
                 NSMutableArray *albumsCopy = [NSMutableArray array];
@@ -608,7 +726,6 @@ static NSDictionary *HandleMoveOp(NSString *reqId, NSDictionary *req) {
                 } else if ([existingAlbumsObj isKindOfClass:[NSOrderedSet class]]) {
                     [albumsCopy addObjectsFromArray:[(NSOrderedSet *)existingAlbumsObj array]];
                 }
-                SEL removeAssetSel = NSSelectorFromString(@"removeAsset:");
                 for (id albObj in albumsCopy) {
                     if (![albObj isKindOfClass:[NSManagedObject class]]) continue;
                     NSManagedObject *albMo = (NSManagedObject *)albObj;
@@ -616,22 +733,9 @@ static NSDictionary *HandleMoveOp(NSString *reqId, NSDictionary *req) {
                     NSDictionary *aAttrs = albMo.entity.attributesByName;
                     int albKind = aAttrs[@"kind"] ? [[albMo valueForKey:@"kind"] intValue] : -1;
                     NSString *albTitle = aAttrs[@"title"] ? ([albMo valueForKey:@"title"] ?: @"") : @"";
-                    if (albKind == 1600 || (albKind == 2 && [albTitle isEqualToString:albumName])) {
-                        if ([albMo respondsToSelector:removeAssetSel]) {
-                            ((void (*)(id, SEL, id))[albMo methodForSelector:removeAssetSel])(albMo, removeAssetSel, asset);
-                        } else if (albMo.entity.relationshipsByName[@"assets"]) {
-                            id relVal = [albMo valueForKey:@"assets"];
-                            if ([relVal isKindOfClass:[NSOrderedSet class]]) {
-                                NSMutableOrderedSet *m = [albMo mutableOrderedSetValueForKey:@"assets"];
-                                if (m && [m containsObject:asset]) [m removeObject:asset];
-                            } else if ([relVal isKindOfClass:[NSSet class]]) {
-                                NSMutableSet *m = [albMo mutableSetValueForKey:@"assets"];
-                                [m removeObject:asset];
-                            }
-                        }
-                        if ([albMo respondsToSelector:updateCountSel]) {
-                            ((void (*)(id, SEL))[albMo methodForSelector:updateCountSel])(albMo, updateCountSel);
-                        }
+                    BOOL isCamRollMatch = (albMo == camRollMo) || (camRollMo && [albMo.objectID isEqual:camRollMo.objectID]);
+                    if (isCamRollMatch || albKind == 1613 || albKind == 1600 || (albKind == 2 && [albTitle isEqualToString:albumName])) {
+                        RemoveAssetFromAlbum(albMo, asset);
                     }
                 }
             }
@@ -664,11 +768,8 @@ static NSDictionary *HandleMoveOp(NSString *reqId, NSDictionary *req) {
             if ([syncedAlbum respondsToSelector:updateCountSel]) {
                 ((void (*)(id, SEL))[syncedAlbum methodForSelector:updateCountSel])(syncedAlbum, updateCountSel);
             }
-            if ([pl respondsToSelector:cameraRollSel]) {
-                id camRoll = ((id (*)(id, SEL))[pl methodForSelector:cameraRollSel])(pl, cameraRollSel);
-                if (camRoll && [camRoll respondsToSelector:updateCountSel]) {
-                    ((void (*)(id, SEL))[camRoll methodForSelector:updateCountSel])(camRoll, updateCountSel);
-                }
+            if (camRoll && [camRoll respondsToSelector:updateCountSel]) {
+                ((void (*)(id, SEL))[camRoll methodForSelector:updateCountSel])(camRoll, updateCountSel);
             }
 
             NSError *saveErr = nil;
@@ -679,13 +780,34 @@ static NSDictionary *HandleMoveOp(NSString *reqId, NSDictionary *req) {
             if (saveOk && !saveErr) {
                 id afterObj = [asset valueForKey:@"savedAssetType"];
                 afterSavedType = [afterObj respondsToSelector:@selector(shortValue)] ? [afterObj shortValue] : -1;
-                camRollExcluded = camRollPred ? VerifyAssetExcludedFromCameraRoll(moc, asset, camRollPred)
-                                              : (afterSavedType != 3 && afterSavedType != 256);
-                if (afterSavedType == chosenType && (!camRollPred || camRollExcluded)) {
+                BOOL inCamRollRel = camRoll ? IsAssetInAlbum(camRoll, asset) : NO;
+                if (!inCamRollRel) {
+                    for (NSManagedObject *crMo in extraCamRollAlbums) {
+                        if (IsAssetInAlbum(crMo, asset)) {
+                            inCamRollRel = YES;
+                            break;
+                        }
+                    }
+                }
+                BOOL inCamRollPred = (camRollPred && IsSpecificCameraRollPredicate(camRollPred))
+                    ? !VerifyAssetExcludedFromCameraRoll(moc, asset, camRollPred)
+                    : NO;
+                BOOL inSyncedRel = IsAssetInAlbum(syncedAlbum, asset);
+                camRollExcluded = (!inCamRollRel && !inCamRollPred);
+                PhotosHelperLog([NSString stringWithFormat:@"Post-save check: savedAssetType=%d (expected %d) inCamRollRel=%@ inCamRollPred=%@ inSyncedRel=%@ camRollExcluded=%@",
+                                 (int)afterSavedType, (int)chosenType,
+                                 inCamRollRel ? @"YES" : @"NO",
+                                 inCamRollPred ? @"YES" : @"NO",
+                                 inSyncedRel ? @"YES" : @"NO",
+                                 camRollExcluded ? @"YES" : @"NO"]);
+                if (afterSavedType == chosenType && camRollExcluded && inSyncedRel) {
                     attemptOk = YES;
                 } else {
-                    attemptReason = [NSString stringWithFormat:@"post-save verification failed: savedAssetType=%d (expected %d) camRollExcluded=%@",
-                                     (int)afterSavedType, (int)chosenType, camRollExcluded ? @"YES" : @"NO"];
+                    attemptReason = [NSString stringWithFormat:@"post-save verification failed: savedAssetType=%d (expected %d) inCamRollRel=%@ inSyncedRel=%@ camRollExcluded=%@",
+                                     (int)afterSavedType, (int)chosenType,
+                                     inCamRollRel ? @"YES" : @"NO",
+                                     inSyncedRel ? @"YES" : @"NO",
+                                     camRollExcluded ? @"YES" : @"NO"];
                 }
             } else {
                 attemptReason = saveErr

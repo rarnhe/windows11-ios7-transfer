@@ -950,6 +950,59 @@ static BOOL MoveSavedAssetToSyncedAlbumSync(NSURL *savedAssetUrl, NSString *albu
                 return;
             }
 
+            // Remove asset from cameraRollAlbum (kind=1613) in local fallback as well
+            SEL cameraRollSel = NSSelectorFromString(@"cameraRollAlbum");
+            SEL removeAssetSel = NSSelectorFromString(@"removeAsset:");
+            id camRoll = [pl respondsToSelector:cameraRollSel]
+                ? ((id (*)(id, SEL))[pl methodForSelector:cameraRollSel])(pl, cameraRollSel)
+                : nil;
+            if (camRoll) {
+                if ([camRoll respondsToSelector:removeAssetSel]) {
+                    ((void (*)(id, SEL, id))[camRoll methodForSelector:removeAssetSel])(camRoll, removeAssetSel, asset);
+                } else if ([camRoll isKindOfClass:[NSManagedObject class]] && ((NSManagedObject *)camRoll).entity.relationshipsByName[@"assets"]) {
+                    NSManagedObject *crMo = (NSManagedObject *)camRoll;
+                    id crRel = [crMo valueForKey:@"assets"];
+                    if ([crRel isKindOfClass:[NSOrderedSet class]]) {
+                        NSMutableOrderedSet *m = [crMo mutableOrderedSetValueForKey:@"assets"];
+                        if (m && [m containsObject:asset]) [m removeObject:asset];
+                    } else if ([crRel isKindOfClass:[NSSet class]]) {
+                        NSMutableSet *m = [crMo mutableSetValueForKey:@"assets"];
+                        if (m) [m removeObject:asset];
+                    }
+                }
+                if ([camRoll respondsToSelector:updateCountSel]) {
+                    ((void (*)(id, SEL))[camRoll methodForSelector:updateCountSel])(camRoll, updateCountSel);
+                }
+            }
+            if (albumEnt) {
+                NSFetchRequest *crReq = [[NSFetchRequest alloc] init];
+                crReq.entity = albumEnt;
+                crReq.predicate = [NSPredicate predicateWithFormat:@"kind == %d", 1613];
+                NSError *crErr = nil;
+                NSArray *crAlbums = [moc executeFetchRequest:crReq error:&crErr];
+                if (!crErr && crAlbums) {
+                    for (id crObj in crAlbums) {
+                        if (![crObj isKindOfClass:[NSManagedObject class]]) continue;
+                        NSManagedObject *crMo = (NSManagedObject *)crObj;
+                        if ([crMo respondsToSelector:removeAssetSel]) {
+                            ((void (*)(id, SEL, id))[crMo methodForSelector:removeAssetSel])(crMo, removeAssetSel, asset);
+                        } else if (crMo.entity.relationshipsByName[@"assets"]) {
+                            id crRel = [crMo valueForKey:@"assets"];
+                            if ([crRel isKindOfClass:[NSOrderedSet class]]) {
+                                NSMutableOrderedSet *m = [crMo mutableOrderedSetValueForKey:@"assets"];
+                                if (m && [m containsObject:asset]) [m removeObject:asset];
+                            } else if ([crRel isKindOfClass:[NSSet class]]) {
+                                NSMutableSet *m = [crMo mutableSetValueForKey:@"assets"];
+                                if (m) [m removeObject:asset];
+                            }
+                        }
+                        if ([crMo respondsToSelector:updateCountSel]) {
+                            ((void (*)(id, SEL))[crMo methodForSelector:updateCountSel])(crMo, updateCountSel);
+                        }
+                    }
+                }
+            }
+
             if ([syncedAlbum respondsToSelector:addAssetSel]) {
                 ((void (*)(id, SEL, id))[syncedAlbum methodForSelector:addAssetSel])(syncedAlbum, addAssetSel, asset);
             } else if (syncedAlbum.entity.relationshipsByName[@"assets"]) {
@@ -1560,7 +1613,6 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
     if (canEnqueue) {
         NSString *displayTitle = [[fileName ?: @"Video" lastPathComponent] stringByDeletingPathExtension];
         if (!displayTitle || displayTitle.length == 0) displayTitle = @"Video";
-        NSString *albumTitle = (albumName && albumName.length > 0) ? albumName : @"Transfer Videos";
         NSDate *now = [NSDate date];
         NSDateComponents *comps = [[NSCalendar currentCalendar] components:NSCalendarUnitYear fromDate:now];
         int currentYear = comps ? (int)comps.year : 2026;
@@ -1580,9 +1632,6 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
             },
             @"songId": @(itemId),
             @"metadata": @{
-                @"artistName": @"Transfer",
-                @"compilation": @NO,
-                @"composerName": @"",
                 @"copyright": @"",
                 @"description": @"",
                 @"longDescription": @"",
@@ -1590,21 +1639,12 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
                 @"duration": @(durationMs),
                 @"explicit": @0,
                 @"fileExtension": ext,
-                @"gapless": @NO,
-                @"genre": @"Video",
-                @"isMasteredForItunes": @NO,
+                @"genre": @"Movies",
                 @"itemId": @(itemId),
                 @"itemName": displayTitle,
-                @"kind": @"music-video",
-                @"playlistArtistName": @"Transfer",
-                @"playlistName": albumTitle,
+                @"kind": @"movie",
                 @"releaseDate": now,
-                @"sort-album": albumTitle,
-                @"sort-artist": @"Transfer",
-                @"sort-composer": @"",
                 @"sort-name": displayTitle,
-                @"trackCount": @1,
-                @"trackNumber": @1,
                 @"year": @(currentYear)
             }
         };
@@ -1624,7 +1664,7 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
             BOOL (*addDlFn)(id, SEL, id) = (BOOL (*)(id, SEL, id))addDlImp;
             BOOL ok = addDlFn(dlQueue, addDlSel, downl);
             if (ok) {
-                AppendLog([NSString stringWithFormat:@"Enqueued music-video '%@' into Videos.app (%@)", fileName, localUrl]);
+                AppendLog([NSString stringWithFormat:@"Enqueued movie '%@' into Videos.app (%@)", fileName, localUrl]);
                 return @{@"ok": @YES, @"target": @"videos", @"token": token};
             }
             AppendLog([NSString stringWithFormat:@"SSDownloadQueue addDownload: returned NO for '%@'; falling back to Photos app", fileName]);
