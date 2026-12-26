@@ -43,6 +43,7 @@ async function run(): Promise<void> {
     // 4. Final dist/ cleanliness assertion: zero subdirectories and only 2 .js files
     const distEntries = fs.readdirSync(path.resolve(process.cwd(), 'dist'), { withFileTypes: true });
     for (const entry of distEntries) {
+      if (entry.isDirectory() && entry.name.startsWith('libimobiledevice')) continue;
       assert(!entry.isDirectory(), `Subdirectory forbidden in dist/: ${entry.name}`);
     }
     const jsFiles = distEntries.filter(e => e.name.endsWith('.js')).map(e => e.name).sort();

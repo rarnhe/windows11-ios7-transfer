@@ -132,9 +132,9 @@ if [ ! -f "$app/Transfer" ]; then
   app=$(find .theos/obj -maxdepth 3 -type d -name "Transfer.app" ! -path "*.dSYM*" | sort | sed -n '1p')
 fi
 
-daemon_bin=".theos/obj/jsc_daemon"
+daemon_bin=".theos/obj/transferd"
 if [ ! -f "$daemon_bin" ]; then
-  daemon_bin=$(find .theos/obj -maxdepth 3 -type f -name "jsc_daemon" ! -path "*.dSYM*" | sort | sed -n '1p')
+  daemon_bin=$(find .theos/obj -maxdepth 3 -type f -name "transferd" ! -path "*.dSYM*" | sort | sed -n '1p')
 fi
 
 tweak_bin=".theos/obj/TransferToggle.dylib"
@@ -158,7 +158,7 @@ if [ -z "$app" ] || [ ! -f "$app/Transfer" ]; then
 fi
 
 if [ -z "$daemon_bin" ] || [ ! -f "$daemon_bin" ]; then
-  echo "Error: compiled jsc_daemon binary not found" >&2
+  echo "Error: compiled transferd binary not found" >&2
   exit 1
 fi
 
@@ -181,12 +181,12 @@ fi
 daemon_stage="$work/daemon-stage"
 mkdir -p "$daemon_stage"
 
-cp "$daemon_bin" "$daemon_stage/jsc_daemon"
-chmod 0755 "$daemon_stage/jsc_daemon"
+cp "$daemon_bin" "$daemon_stage/transferd"
+chmod 0755 "$daemon_stage/transferd"
 if [ -f "$work/daemon/entitlements.plist" ]; then
-  ldid -S"$work/daemon/entitlements.plist" "$daemon_stage/jsc_daemon"
+  ldid -S"$work/daemon/entitlements.plist" "$daemon_stage/transferd"
 else
-  ldid -S "$daemon_stage/jsc_daemon"
+  ldid -S "$daemon_stage/transferd"
 fi
 
 cp "$tweak_bin" "$daemon_stage/TransferToggle.dylib"
@@ -212,8 +212,8 @@ chmod 0755 "$daemon_stage/TransferBulletin.bundle" "$daemon_stage/TransferBullet
 chmod 0644 "$daemon_stage/TransferBulletin.bundle/Info.plist"
 ldid -S "$daemon_stage/TransferBulletin.bundle/TransferBulletin"
 
-cp "$work/com.local.jscdaemon.plist" "$daemon_stage/com.local.jscdaemon.plist"
-chmod 0644 "$daemon_stage/com.local.jscdaemon.plist"
+cp "$work/com.local.transferd.plist" "$daemon_stage/com.local.transferd.plist"
+chmod 0644 "$daemon_stage/com.local.transferd.plist"
 
 cp "$project/dist/transfer_ios7.js" "$daemon_stage/main.js"
 chmod 0644 "$daemon_stage/main.js"
@@ -230,24 +230,29 @@ elif [ -f "$DIR/../Transfer" ]; then
   APP_SRC=$(CDPATH= cd -- "$DIR/.." && pwd)
 fi
 
-echo "[1/7] Installing /usr/local/bin/jsc_daemon..."
-mkdir -p /usr/local/bin
-cp "$DIR/jsc_daemon" /usr/local/bin/jsc_daemon
-chown root:wheel /usr/local/bin/jsc_daemon 2>/dev/null || true
-chmod 0755 /usr/local/bin/jsc_daemon
+echo "[0/7] Cleaning up legacy jsc_daemon if present..."
+launchctl unload /Library/LaunchDaemons/com.local.jscdaemon.plist 2>/dev/null || true
+rm -f /Library/LaunchDaemons/com.local.jscdaemon.plist /usr/local/bin/jsc_daemon
+killall -9 jsc_daemon 2>/dev/null || true
 
-echo "[2/7] Installing /var/mobile/JSCTools/main.js..."
-mkdir -p /var/mobile/JSCTools /var/mobile/JSCTools/inbox /var/mobile/JSCTools/video_queue /var/mobile/Media/PhotoData/TransferIPC
-cp "$DIR/main.js" /var/mobile/JSCTools/main.js
-if [ ! -f /var/mobile/JSCTools/.state ]; then
-  printf "0" > /var/mobile/JSCTools/.state
+echo "[1/7] Installing /usr/local/bin/transferd..."
+mkdir -p /usr/local/bin
+cp "$DIR/transferd" /usr/local/bin/transferd
+chown root:wheel /usr/local/bin/transferd 2>/dev/null || true
+chmod 0755 /usr/local/bin/transferd
+
+echo "[2/7] Installing /var/mobile/Library/Transfer/main.js..."
+mkdir -p /var/mobile/Library/Transfer /var/mobile/Library/Transfer/inbox /var/mobile/Library/Transfer/video_queue /var/mobile/Library/Transfer/cache /var/mobile/Media/PhotoData/TransferIPC
+cp "$DIR/main.js" /var/mobile/Library/Transfer/main.js
+if [ ! -f /var/mobile/Library/Transfer/.state ]; then
+  printf "0" > /var/mobile/Library/Transfer/.state
 fi
-chown -R mobile:mobile /var/mobile/JSCTools /var/mobile/Media/PhotoData/TransferIPC 2>/dev/null || true
-chmod 0755 /var/mobile/JSCTools /var/mobile/JSCTools/inbox /var/mobile/JSCTools/video_queue /var/mobile/Media/PhotoData/TransferIPC
-chmod 0644 /var/mobile/JSCTools/main.js /var/mobile/JSCTools/.state
+chown -R mobile:mobile /var/mobile/Library/Transfer /var/mobile/Media/PhotoData/TransferIPC 2>/dev/null || true
+chmod 0755 /var/mobile/Library/Transfer /var/mobile/Library/Transfer/inbox /var/mobile/Library/Transfer/video_queue /var/mobile/Library/Transfer/cache /var/mobile/Media/PhotoData/TransferIPC
+chmod 0644 /var/mobile/Library/Transfer/main.js /var/mobile/Library/Transfer/.state
 if command -v sqlite3 >/dev/null 2>&1 && [ -f /var/mobile/Library/TCC/TCC.db ]; then
   sqlite3 /var/mobile/Library/TCC/TCC.db \
-    "INSERT OR REPLACE INTO access (service, client, client_type, allowed, prompt_count) VALUES ('kTCCServicePhotos', 'com.local.jscdaemon', 0, 1, 1);" \
+    "INSERT OR REPLACE INTO access (service, client, client_type, allowed, prompt_count) VALUES ('kTCCServicePhotos', 'com.local.transferd', 0, 1, 1);" \
     2>/dev/null || true
 fi
 
@@ -285,14 +290,14 @@ chown -R root:wheel /System/Library/BulletinBoardPlugins/TransferBulletin.bundle
 chmod 0755 /System/Library/BulletinBoardPlugins/TransferBulletin.bundle /System/Library/BulletinBoardPlugins/TransferBulletin.bundle/TransferBulletin
 chmod 0644 /System/Library/BulletinBoardPlugins/TransferBulletin.bundle/Info.plist
 
-echo "[6/7] Installing LaunchDaemon /Library/LaunchDaemons/com.local.jscdaemon.plist..."
+echo "[6/7] Installing LaunchDaemon /Library/LaunchDaemons/com.local.transferd.plist..."
 mkdir -p /Library/LaunchDaemons
-cp "$DIR/com.local.jscdaemon.plist" /Library/LaunchDaemons/com.local.jscdaemon.plist
-chown root:wheel /Library/LaunchDaemons/com.local.jscdaemon.plist 2>/dev/null || true
-chmod 0644 /Library/LaunchDaemons/com.local.jscdaemon.plist
+cp "$DIR/com.local.transferd.plist" /Library/LaunchDaemons/com.local.transferd.plist
+chown root:wheel /Library/LaunchDaemons/com.local.transferd.plist 2>/dev/null || true
+chmod 0644 /Library/LaunchDaemons/com.local.transferd.plist
 
-launchctl unload /Library/LaunchDaemons/com.local.jscdaemon.plist 2>/dev/null || true
-launchctl load -w /Library/LaunchDaemons/com.local.jscdaemon.plist
+launchctl unload /Library/LaunchDaemons/com.local.transferd.plist 2>/dev/null || true
+launchctl load -w /Library/LaunchDaemons/com.local.transferd.plist
 
 echo "[7/7] Refreshing icon cache and restarting assetsd / MobileSlideShow / SpringBoard..."
 if command -v su >/dev/null 2>&1; then
@@ -304,7 +309,7 @@ killall -9 assetsd 2>/dev/null || true
 killall -9 MobileSlideShow 2>/dev/null || true
 killall -9 SpringBoard 2>/dev/null || true
 
-echo "Transfer.app + jsc_daemon + TransferToggle + TransferPhotos + TransferBulletin installed successfully."
+echo "Transfer.app + transferd + TransferToggle + TransferPhotos + TransferBulletin installed successfully."
 EOF
 chmod 0755 "$daemon_stage/install.sh"
 
@@ -315,19 +320,19 @@ rm -rf Payload/Transfer.app/*.dSYM
 cp -R Resources/. Payload/Transfer.app/
 mkdir -p Payload/Transfer.app/daemon
 cp \
-  "$daemon_stage/jsc_daemon" \
+  "$daemon_stage/transferd" \
   "$daemon_stage/TransferToggle.dylib" \
   "$daemon_stage/TransferToggle.plist" \
   "$daemon_stage/TransferPhotos.dylib" \
   "$daemon_stage/TransferPhotos.plist" \
-  "$daemon_stage/com.local.jscdaemon.plist" \
+  "$daemon_stage/com.local.transferd.plist" \
   "$daemon_stage/main.js" \
   "$daemon_stage/install.sh" \
   Payload/Transfer.app/daemon/
 cp -R "$daemon_stage/TransferBulletin.bundle" Payload/Transfer.app/daemon/TransferBulletin.bundle
 chmod 0755 \
   Payload/Transfer.app/Transfer \
-  Payload/Transfer.app/daemon/jsc_daemon \
+  Payload/Transfer.app/daemon/transferd \
   Payload/Transfer.app/daemon/TransferToggle.dylib \
   Payload/Transfer.app/daemon/TransferPhotos.dylib \
   Payload/Transfer.app/daemon/install.sh \
@@ -359,42 +364,42 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     "$debroot/Library/LaunchDaemons" \
     "$debroot/Library/MobileSubstrate/DynamicLibraries" \
     "$debroot/System/Library/BulletinBoardPlugins" \
-    "$debroot/var/mobile/JSCTools"
+    "$debroot/var/mobile/Library/Transfer"
 
   cp -R "$app" "$debroot/Applications/Transfer.app"
   rm -rf "$debroot/Applications/Transfer.app"/*.dSYM
   cp -R Resources/. "$debroot/Applications/Transfer.app/"
   ldid -S "$debroot/Applications/Transfer.app/Transfer"
-  cp "$daemon_stage/jsc_daemon" "$debroot/usr/local/bin/jsc_daemon"
+  cp "$daemon_stage/transferd" "$debroot/usr/local/bin/transferd"
   cp "$daemon_stage/TransferToggle.dylib" "$debroot/Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib"
   cp "$daemon_stage/TransferToggle.plist" "$debroot/Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist"
   cp "$daemon_stage/TransferPhotos.dylib" "$debroot/Library/MobileSubstrate/DynamicLibraries/TransferPhotos.dylib"
   cp "$daemon_stage/TransferPhotos.plist" "$debroot/Library/MobileSubstrate/DynamicLibraries/TransferPhotos.plist"
   cp -R "$daemon_stage/TransferBulletin.bundle" "$debroot/System/Library/BulletinBoardPlugins/TransferBulletin.bundle"
-  cp "$daemon_stage/com.local.jscdaemon.plist" "$debroot/Library/LaunchDaemons/com.local.jscdaemon.plist"
-  cp "$daemon_stage/main.js" "$debroot/var/mobile/JSCTools/main.js"
+  cp "$daemon_stage/com.local.transferd.plist" "$debroot/Library/LaunchDaemons/com.local.transferd.plist"
+  cp "$daemon_stage/main.js" "$debroot/var/mobile/Library/Transfer/main.js"
 
   chmod 0755 \
     "$debroot/DEBIAN" \
-    "$debroot/usr/local/bin/jsc_daemon" \
+    "$debroot/usr/local/bin/transferd" \
     "$debroot/Applications/Transfer.app/Transfer" \
     "$debroot/Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib" \
     "$debroot/Library/MobileSubstrate/DynamicLibraries/TransferPhotos.dylib" \
     "$debroot/System/Library/BulletinBoardPlugins/TransferBulletin.bundle" \
     "$debroot/System/Library/BulletinBoardPlugins/TransferBulletin.bundle/TransferBulletin"
   chmod 0644 \
-    "$debroot/Library/LaunchDaemons/com.local.jscdaemon.plist" \
+    "$debroot/Library/LaunchDaemons/com.local.transferd.plist" \
     "$debroot/Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist" \
     "$debroot/Library/MobileSubstrate/DynamicLibraries/TransferPhotos.plist" \
     "$debroot/System/Library/BulletinBoardPlugins/TransferBulletin.bundle/Info.plist" \
-    "$debroot/var/mobile/JSCTools/main.js"
+    "$debroot/var/mobile/Library/Transfer/main.js"
 
   cat > "$debroot/DEBIAN/control" << 'EOF'
 Package: com.local.transfer
 Name: Transfer (iOS 7 LAN Read/Write Share)
 Version: 1.0.0
 Architecture: iphoneos-arm
-Description: Decoupled iOS 7 SpringBoard toggle tweak, assetsd Photos synced-album helper, native BulletinBoard plugin, and JavaScriptCore LAN photo/file read-write daemon
+Description: Decoupled iOS 7 SpringBoard toggle tweak, assetsd Photos synced-album helper, native BulletinBoard plugin, and transferd LAN media/file daemon
 Maintainer: windows11-ios7-transfer
 Author: windows11-ios7-transfer
 Section: Utilities
@@ -404,39 +409,44 @@ EOF
   cat > "$debroot/DEBIAN/postinst" << 'EOF'
 #!/bin/sh
 set -e
-mkdir -p /var/mobile/JSCTools /var/mobile/JSCTools/inbox /var/mobile/JSCTools/video_queue /var/mobile/Media/PhotoData/TransferIPC
-if [ ! -f /var/mobile/JSCTools/.state ]; then
-  printf "0" > /var/mobile/JSCTools/.state
+# Seamless migration from legacy jsc_daemon installs
+launchctl unload /Library/LaunchDaemons/com.local.jscdaemon.plist 2>/dev/null || true
+rm -f /Library/LaunchDaemons/com.local.jscdaemon.plist /usr/local/bin/jsc_daemon
+killall -9 jsc_daemon 2>/dev/null || true
+
+mkdir -p /var/mobile/Library/Transfer /var/mobile/Library/Transfer/inbox /var/mobile/Library/Transfer/video_queue /var/mobile/Library/Transfer/cache /var/mobile/Media/PhotoData/TransferIPC
+if [ ! -f /var/mobile/Library/Transfer/.state ]; then
+  printf "0" > /var/mobile/Library/Transfer/.state
 fi
-chown -R mobile:mobile /var/mobile/JSCTools /var/mobile/Media/PhotoData/TransferIPC 2>/dev/null || true
-chmod 0755 /var/mobile/JSCTools /var/mobile/JSCTools/inbox /var/mobile/JSCTools/video_queue /var/mobile/Media/PhotoData/TransferIPC
+chown -R mobile:mobile /var/mobile/Library/Transfer /var/mobile/Media/PhotoData/TransferIPC 2>/dev/null || true
+chmod 0755 /var/mobile/Library/Transfer /var/mobile/Library/Transfer/inbox /var/mobile/Library/Transfer/video_queue /var/mobile/Library/Transfer/cache /var/mobile/Media/PhotoData/TransferIPC
 if command -v sqlite3 >/dev/null 2>&1 && [ -f /var/mobile/Library/TCC/TCC.db ]; then
   sqlite3 /var/mobile/Library/TCC/TCC.db \
-    "INSERT OR REPLACE INTO access (service, client, client_type, allowed, prompt_count) VALUES ('kTCCServicePhotos', 'com.local.jscdaemon', 0, 1, 1);" \
+    "INSERT OR REPLACE INTO access (service, client, client_type, allowed, prompt_count) VALUES ('kTCCServicePhotos', 'com.local.transferd', 0, 1, 1);" \
     2>/dev/null || true
 fi
 chown root:wheel \
-  /Library/LaunchDaemons/com.local.jscdaemon.plist \
-  /usr/local/bin/jsc_daemon \
+  /Library/LaunchDaemons/com.local.transferd.plist \
+  /usr/local/bin/transferd \
   /Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib \
   /Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist \
   /Library/MobileSubstrate/DynamicLibraries/TransferPhotos.dylib \
   /Library/MobileSubstrate/DynamicLibraries/TransferPhotos.plist 2>/dev/null || true
 chown -R root:wheel /Applications/Transfer.app /System/Library/BulletinBoardPlugins/TransferBulletin.bundle 2>/dev/null || true
 chmod 0644 \
-  /Library/LaunchDaemons/com.local.jscdaemon.plist \
+  /Library/LaunchDaemons/com.local.transferd.plist \
   /Library/MobileSubstrate/DynamicLibraries/TransferToggle.plist \
   /Library/MobileSubstrate/DynamicLibraries/TransferPhotos.plist \
   /System/Library/BulletinBoardPlugins/TransferBulletin.bundle/Info.plist
 chmod 0755 \
-  /usr/local/bin/jsc_daemon \
+  /usr/local/bin/transferd \
   /Applications/Transfer.app/Transfer \
   /Library/MobileSubstrate/DynamicLibraries/TransferToggle.dylib \
   /Library/MobileSubstrate/DynamicLibraries/TransferPhotos.dylib \
   /System/Library/BulletinBoardPlugins/TransferBulletin.bundle \
   /System/Library/BulletinBoardPlugins/TransferBulletin.bundle/TransferBulletin
-launchctl unload /Library/LaunchDaemons/com.local.jscdaemon.plist 2>/dev/null || true
-launchctl load -w /Library/LaunchDaemons/com.local.jscdaemon.plist 2>/dev/null || true
+launchctl unload /Library/LaunchDaemons/com.local.transferd.plist 2>/dev/null || true
+launchctl load -w /Library/LaunchDaemons/com.local.transferd.plist 2>/dev/null || true
 su mobile -c uicache 2>/dev/null || uicache 2>/dev/null || true
 killall -9 assetsd 2>/dev/null || true
 killall -9 MobileSlideShow 2>/dev/null || true
@@ -449,6 +459,7 @@ EOF
   cat > "$debroot/DEBIAN/prerm" << 'EOF'
 #!/bin/sh
 set -e
+launchctl unload /Library/LaunchDaemons/com.local.transferd.plist 2>/dev/null || true
 launchctl unload /Library/LaunchDaemons/com.local.jscdaemon.plist 2>/dev/null || true
 exit 0
 EOF

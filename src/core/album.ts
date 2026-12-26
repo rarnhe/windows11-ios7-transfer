@@ -90,6 +90,11 @@ export function startShareSession(deps: ShareSessionDeps, opts: ShareSessionOpti
           return deps.catalog.notifyUploadComplete!(title, message, album);
         }
       : undefined,
+    resolveThumbnail: deps.catalog.resolveThumbnail
+      ? function (item) {
+          return deps.catalog.resolveThumbnail!(item);
+        }
+      : undefined,
     albumTemplate: template
   });
 

@@ -6,24 +6,34 @@
 #include <dlfcn.h>
 #include <objc/runtime.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
 static NSString *const kTransferSectionID = @"com.local.transfer.bulletin";
-static NSString *const kNotifyPlistPath = @"/var/mobile/JSCTools/.notify.plist";
-static NSString *const kBulletinsStorePath = @"/var/mobile/JSCTools/.bulletins.plist";
-static NSString *const kDaemonLogPath = @"/var/mobile/JSCTools/daemon.log";
-static const char *kNotifyUploadComplete = "com.local.jsc.notify";
-static const char *kNotifyBBPluginActive = "com.local.jsc.bbplugin";
+static NSString *const kBaseDirPath = @"/var/mobile/Library/Transfer";
+static NSString *const kNotifyPlistPath = @"/var/mobile/Library/Transfer/.notify.plist";
+static NSString *const kBulletinsStorePath = @"/var/mobile/Library/Transfer/.bulletins.plist";
+static NSString *const kDaemonLogPath = @"/var/mobile/Library/Transfer/daemon.log";
+static const char *kNotifyUploadComplete = "com.local.transfer.notify";
+static const char *kNotifyBBPluginActive = "com.local.transfer.bbplugin";
 static NSString *const kLocalhostUrl = @"http://127.0.0.1:8787/";
 static const NSUInteger kMaxStoredBulletins = 20;
+static const off_t kMaxLogBytes = 2 * 1024 * 1024;
 
 typedef void (*BBDataProviderAddBulletinFn)(id dataProvider, id bulletinRequest);
 typedef void (*BBDataProviderAddBulletinForDestinationsFn)(id dataProvider, id bulletinRequest, unsigned long long destinations);
 
 static void BBPluginLog(NSString *msg) {
     if (!msg) return;
-    FILE *fp = fopen([kDaemonLogPath UTF8String], "a");
+    const char *cpath = [kDaemonLogPath UTF8String];
+    if (!cpath) return;
+    struct stat st;
+    if (stat(cpath, &st) == 0 && st.st_size > kMaxLogBytes) {
+        NSString *backup = [kDaemonLogPath stringByAppendingString:@".1"];
+        rename(cpath, [backup UTF8String]);
+    }
+    FILE *fp = fopen(cpath, "a");
     if (!fp) return;
     time_t now = time(NULL);
     struct tm tmBuf;
@@ -141,7 +151,7 @@ static NSURL *BuildNotificationLaunchURL(NSString *album, NSString *message) {
 }
 
 - (void)saveRecordsLocked {
-    [[NSFileManager defaultManager] createDirectoryAtPath:@"/var/mobile/JSCTools"
+    [[NSFileManager defaultManager] createDirectoryAtPath:kBaseDirPath
                               withIntermediateDirectories:YES
                                                attributes:nil
                                                     error:nil];

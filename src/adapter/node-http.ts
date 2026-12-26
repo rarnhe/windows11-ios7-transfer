@@ -177,6 +177,18 @@ export function build(
         }
 
         if (route === '/api/upload') {
+          const isClientDisconnect = (err: unknown): boolean => {
+            if (!err || typeof err !== 'object') return false;
+            const e = err as { code?: string; message?: string };
+            if (e.code === 'ECONNRESET' || e.code === 'EPIPE' || e.code === 'ERR_STREAM_PREMATURE_CLOSE') {
+              return true;
+            }
+            if (e.message === 'aborted' || e.message === 'Premature close') {
+              return true;
+            }
+            return Boolean(req.destroyed && !req.complete);
+          };
+
           const rawName = parseQueryParam(queryStr, 'name') || 'upload.bin';
           const rawFolder = parseQueryParam(queryStr, 'folder');
           const isAppend = parseQueryParam(queryStr, 'append') === '1';
@@ -198,7 +210,9 @@ export function build(
               } catch {
                 // Ignore temp cleanup failure
               }
-              console.error('[upload]', err);
+              if (!isClientDisconnect(err)) {
+                console.error('[upload]', err);
+              }
               if (!res.headersSent) {
                 return txt(
                   500,
@@ -217,7 +231,9 @@ export function build(
           try {
             await streamRequestToFile(req, destFull, isAppend ? 'a' : 'w');
           } catch (err) {
-            console.error('[upload]', err);
+            if (!isClientDisconnect(err)) {
+              console.error('[upload]', err);
+            }
             if (!res.headersSent) {
               return txt(
                 500,

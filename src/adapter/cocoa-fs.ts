@@ -56,6 +56,7 @@ declare function __ios7CreatePhotoAlbum(albumName: string): NativeIos7MediaResul
 declare function __ios7ListSyncedAlbums(): SyncedAlbumDTO[];
 declare function __ios7DeleteSyncedAlbum(albumId: string, albumName: string): DeleteSyncedAlbumResult;
 declare function __ios7NotifyUploadComplete(title: string, message: string, album?: string): boolean;
+declare function __ios7GetThumbnail(filePath: string, maxPixelSize: number): string;
 
 var stagedSeq = 0;
 
@@ -74,7 +75,7 @@ function joinPosixUnderRoot(cleanRoot: string, relPath: string): string {
 }
 
 function getInboxDir(): string {
-  var base = '/var/mobile/JSCTools';
+  var base = '/var/mobile/Library/Transfer';
   if (typeof __ios7GetBaseDir === 'function') {
     var custom = __ios7GetBaseDir();
     if (custom) base = String(custom);
@@ -475,6 +476,20 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
     };
   }
 
+  function resolveThumbnail(item: SharedItem): { filePath: string; mime: string } | null {
+    if (!item || !item.isImage || !item.full) return null;
+    if (typeof __ios7GetThumbnail !== 'function') return null;
+    try {
+      var thumbPath = __ios7GetThumbnail(item.full, 320);
+      if (thumbPath && String(thumbPath).length > 0) {
+        return { filePath: String(thumbPath), mime: 'image/jpeg' };
+      }
+    } catch (_e) {
+      // Fallback to original file if ImageIO cannot decode
+    }
+    return null;
+  }
+
   return {
     list: scan,
     listFolders: scanFolders,
@@ -490,6 +505,7 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
     canWrite: function () {
       return typeof __ios7WriteFileBase64 === 'function' || typeof __ios7MoveFile === 'function';
     },
+    resolveThumbnail: resolveThumbnail,
     writeFileChunk: writeChunk,
     commitUploadFile: typeof __ios7MoveFile === 'function' ? commitUpload : undefined,
     createFolder: mkdirRel,

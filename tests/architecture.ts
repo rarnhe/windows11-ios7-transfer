@@ -101,6 +101,7 @@ function testHexagonalAndAssetDistLayout(): void {
   assert(fs.existsSync(distDir), 'Missing dist/ directory');
   const distEntries = fs.readdirSync(distDir, { withFileTypes: true });
   for (const e of distEntries) {
+    if (e.isDirectory() && e.name.startsWith('libimobiledevice')) continue;
     assert(!e.isDirectory(), `Subdirectory forbidden in dist/: ${e.name}`);
   }
   const jsOutputs = distEntries

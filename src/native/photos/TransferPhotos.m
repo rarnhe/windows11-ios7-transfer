@@ -5,6 +5,7 @@
 #include <dlfcn.h>
 #include <objc/runtime.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include <string.h>
@@ -12,11 +13,12 @@
 static NSString *const kIpcDirPath = @"/var/mobile/Media/PhotoData/TransferIPC";
 static NSString *const kReqPlistPath = @"/var/mobile/Media/PhotoData/TransferIPC/req.plist";
 static NSString *const kRespPlistPath = @"/var/mobile/Media/PhotoData/TransferIPC/resp.plist";
-static NSString *const kHelperLogPath = @"/var/mobile/Media/PhotoData/TransferIPC/helper.log";
+static NSString *const kHelperLogPath = @"/var/mobile/Media/PhotoData/TransferIPC/photos.log";
+static const off_t kMaxHelperLogBytes = 2 * 1024 * 1024;
 
-static const char *kNotifyPhotosActive = "com.local.jsc.photos.active";
-static const char *kNotifyPhotosReq = "com.local.jsc.photos.req";
-static const char *kNotifyPhotosResp = "com.local.jsc.photos.resp";
+static const char *kNotifyPhotosActive = "com.local.transfer.photos.active";
+static const char *kNotifyPhotosReq = "com.local.transfer.photos.req";
+static const char *kNotifyPhotosResp = "com.local.transfer.photos.resp";
 
 static int gPhotosActiveToken = NOTIFY_TOKEN_INVALID;
 static int gPhotosReqWatchToken = NOTIFY_TOKEN_INVALID;
@@ -42,7 +44,14 @@ static void EnsureIpcDir(void) {
 static void PhotosHelperLog(NSString *msg) {
     if (!msg) return;
     EnsureIpcDir();
-    FILE *fp = fopen([kHelperLogPath UTF8String], "a");
+    const char *cpath = [kHelperLogPath UTF8String];
+    if (!cpath) return;
+    struct stat st;
+    if (stat(cpath, &st) == 0 && st.st_size > kMaxHelperLogBytes) {
+        NSString *backup = [kHelperLogPath stringByAppendingString:@".1"];
+        rename(cpath, [backup UTF8String]);
+    }
+    FILE *fp = fopen(cpath, "a");
     if (!fp) return;
     time_t now = time(NULL);
     struct tm tmBuf;

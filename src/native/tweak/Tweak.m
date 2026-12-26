@@ -25,21 +25,22 @@
 extern char **environ;
 
 static NSString *const kTransferBundleID = @"com.local.transfer";
-static const char *kNotifyToggle = "com.local.jsc.toggle";
-static const char *kNotifyStart = "com.local.jsc.start";
-static const char *kNotifyStop = "com.local.jsc.stop";
-static const char *kNotifyStateSync = "com.local.jsc.state";
-static const char *kNotifyTweakActive = "com.local.jsc.tweak";
-static const char *kNotifyUploadComplete = "com.local.jsc.notify";
+static const char *kNotifyToggle = "com.local.transfer.toggle";
+static const char *kNotifyStart = "com.local.transfer.start";
+static const char *kNotifyStop = "com.local.transfer.stop";
+static const char *kNotifyStateSync = "com.local.transfer.state";
+static const char *kNotifyTweakActive = "com.local.transfer.tweak";
+static const char *kNotifyUploadComplete = "com.local.transfer.notify";
 static NSString *const kLocalhostUrl = @"http://127.0.0.1:8787/";
 static NSString *const kAppBundlePath = @"/Applications/Transfer.app";
-static NSString *const kBaseDirPath = @"/var/mobile/JSCTools";
-static NSString *const kStateFilePath = @"/var/mobile/JSCTools/.state";
-static NSString *const kNotifyPlistPath = @"/var/mobile/JSCTools/.notify.plist";
-static NSString *const kDaemonLogPath = @"/var/mobile/JSCTools/daemon.log";
-static NSString *const kDaemonPidPath = @"/var/mobile/JSCTools/daemon.pid";
-static NSString *const kDaemonBinPath = @"/usr/local/bin/jsc_daemon";
-static NSString *const kFallbackDaemonBinPath = @"/Applications/Transfer.app/daemon/jsc_daemon";
+static NSString *const kBaseDirPath = @"/var/mobile/Library/Transfer";
+static NSString *const kStateFilePath = @"/var/mobile/Library/Transfer/.state";
+static NSString *const kNotifyPlistPath = @"/var/mobile/Library/Transfer/.notify.plist";
+static NSString *const kDaemonLogPath = @"/var/mobile/Library/Transfer/daemon.log";
+static NSString *const kDaemonPidPath = @"/var/mobile/Library/Transfer/daemon.pid";
+static NSString *const kDaemonBinPath = @"/usr/local/bin/transferd";
+static NSString *const kFallbackDaemonBinPath = @"/Applications/Transfer.app/daemon/transferd";
+static const off_t kMaxLogBytes = 2 * 1024 * 1024;
 
 static int gToggleToken = NOTIFY_TOKEN_INVALID;
 static int gStateSyncToken = NOTIFY_TOKEN_INVALID;
@@ -71,7 +72,14 @@ static NSString *const kTransferBulletinSectionID = @"com.local.transfer.bulleti
 
 static void TweakAppendLog(NSString *msg) {
     if (!msg) return;
-    FILE *fp = fopen([kDaemonLogPath UTF8String], "a");
+    const char *cpath = [kDaemonLogPath UTF8String];
+    if (!cpath) return;
+    struct stat st;
+    if (stat(cpath, &st) == 0 && st.st_size > kMaxLogBytes) {
+        NSString *backup = [kDaemonLogPath stringByAppendingString:@".1"];
+        rename(cpath, [backup UTF8String]);
+    }
+    FILE *fp = fopen(cpath, "a");
     if (!fp) return;
     time_t now = time(NULL);
     struct tm tmBuf;
@@ -84,7 +92,7 @@ static void TweakAppendLog(NSString *msg) {
 
 static BOOL IsBulletinPluginActive(void) {
     int tok = NOTIFY_TOKEN_INVALID;
-    if (notify_register_check("com.local.jsc.bbplugin", &tok) != NOTIFY_STATUS_OK) {
+    if (notify_register_check("com.local.transfer.bbplugin", &tok) != NOTIFY_STATUS_OK) {
         return NO;
     }
     uint64_t active = 0;

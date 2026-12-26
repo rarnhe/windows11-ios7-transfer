@@ -36,6 +36,7 @@ export interface SimpleRouterOptions {
   listSyncedAlbums?: () => SyncedAlbumDTO[];
   deleteSyncedAlbum?: (id: string, name: string) => DeleteSyncedAlbumResult;
   notifyUploadComplete?: (title: string, message: string, album?: string) => boolean;
+  resolveThumbnail?: (item: SharedItem) => { filePath: string; mime: string } | null;
   albumTemplate: string;
 }
 
@@ -419,8 +420,17 @@ export function createSimpleShareRouter(opts: SimpleRouterOptions): (req: ShareR
         };
       }
       var isDownload = prefix === 'original' || prefix === 'download';
+      var servePath = item.full;
+      var serveMime = isDownload ? 'application/octet-stream' : item.mime;
+      if (prefix === 'thumb' && opts.resolveThumbnail) {
+        var thumbResolved = opts.resolveThumbnail(item);
+        if (thumbResolved && thumbResolved.filePath) {
+          servePath = thumbResolved.filePath;
+          serveMime = thumbResolved.mime || 'image/jpeg';
+        }
+      }
       var headers: { [key: string]: string } = securityHeaders({
-        'Content-Type': isDownload ? 'application/octet-stream' : item.mime,
+        'Content-Type': serveMime,
         'Content-Disposition': encodeContentDisposition(item.fileName, isDownload ? 'attachment' : 'inline')
       });
       if (!isDownload) {
@@ -429,7 +439,7 @@ export function createSimpleShareRouter(opts: SimpleRouterOptions): (req: ShareR
       return {
         status: 200,
         headers: headers,
-        filePath: item.full
+        filePath: servePath
       };
     }
 

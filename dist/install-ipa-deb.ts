@@ -53,7 +53,7 @@ async function main() {
       'set -e', 'umask 077', 'pkg=$(mktemp /tmp/transfer.XXXXXX)',
       'trap \'rm -f "$pkg"\' EXIT', 'cat > "$pkg"', 'dpkg -i "$pkg"',
       'dpkg-query -W -f=\'\${Status}\\n\' com.local.transfer | grep -Fx "install ok installed"',
-      'launchctl list | grep -F com.local.jscdaemon'
+      'launchctl list | grep -F com.local.transferd'
     ].join('; ');
     const fd = openSync(deb, 'r');
     try {

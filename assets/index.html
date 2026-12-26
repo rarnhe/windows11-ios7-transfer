@@ -753,7 +753,6 @@ h1{
   connect();
 }());
 (function () {
-  var PAGE_SIZE = 48;
   var BLOB_MAX_BYTES = 150 * 1024 * 1024;
   var UPLOAD_CHUNK_BYTES_IOS7 = 16 * 1024 * 1024;
   var UPLOAD_CONCURRENCY_WIN = (function () { return /iPad|iPhone|iPod/i.test(navigator.userAgent || '') ? 3 : 6; }());
@@ -825,7 +824,9 @@ h1{
     lastUiAt: 0,
     startedAt: 0,
     lastError: '',
-    stallTimer: null
+    stallTimer: null,
+    importPollTimer: null,
+    importPollSeq: 0
   };
 
   var albumPickerState = {
@@ -1482,24 +1483,19 @@ h1{
       }
     }
 
-    var end = renderedCount + PAGE_SIZE;
-    if (end > shownFiles.length) { end = shownFiles.length; }
+    var end = shownFiles.length;
+    var frag = document.createDocumentFragment();
     var i;
     for (i = renderedCount; i < end; i++) {
       if (viewMode === 'grid') {
-        container.appendChild(createGridTile(shownFiles[i], i));
+        frag.appendChild(createGridTile(shownFiles[i], i));
       } else {
-        container.appendChild(createListRow(shownFiles[i], i));
+        frag.appendChild(createListRow(shownFiles[i], i));
       }
     }
+    container.appendChild(frag);
     renderedCount = end;
-
-    if (renderedCount < shownFiles.length) {
-      moreBtn.textContent = '加载更多 (' + renderedCount + ' / ' + shownFiles.length + ')';
-      moreBtn.className = 'btn btn-subtle';
-    } else {
-      moreBtn.className = 'btn btn-subtle btn-hidden';
-    }
+    moreBtn.className = 'btn btn-subtle btn-hidden';
   }
 
   function setViewMode(mode) {
@@ -1726,6 +1722,90 @@ h1{
     updateUploadPanel(text, pct, !!isError);
   }
 
+  function clearImportPollTimer() {
+    upState.importPollSeq++;
+    if (upState.importPollTimer) {
+      clearTimeout(upState.importPollTimer);
+      upState.importPollTimer = null;
+    }
+  }
+
+  function startIos7ImportStatusPolling(expectedTotal) {
+    clearImportPollTimer();
+    var seq = upState.importPollSeq;
+    var fallbackTotal = expectedTotal > 0 ? expectedTotal : 1;
+    var consecutiveErrors = 0;
+
+    function pollOnce() {
+      if (seq !== upState.importPollSeq || upState.running) { return; }
+      var xhr = new XMLHttpRequest();
+      xhr.open('GET', 'api/import-status?_=' + (new Date()).getTime(), true);
+      xhr.timeout = 8000;
+      xhr.onload = function () {
+        if (seq !== upState.importPollSeq || upState.running) { return; }
+        if (xhr.status < 200 || xhr.status >= 300) {
+          consecutiveErrors++;
+          if (consecutiveErrors < 6) {
+            upState.importPollTimer = setTimeout(pollOnce, 800);
+          }
+          return;
+        }
+        consecutiveErrors = 0;
+        var d = null;
+        try { d = JSON.parse(xhr.responseText || '{}'); } catch (e) { d = null; }
+        if (!d || !d.ok) {
+          upState.importPollTimer = setTimeout(pollOnce, 800);
+          return;
+        }
+        var pending = Number(d.pending) || 0;
+        var batchTotal = (typeof d.batchTotal === 'number' && d.batchTotal > 0) ? d.batchTotal : fallbackTotal;
+        var batchDone = (typeof d.batchDone === 'number') ? d.batchDone : -1;
+        var batchFailed = (typeof d.batchFailed === 'number') ? d.batchFailed : 0;
+        var completed = batchDone >= 0 ? (batchDone + batchFailed) : Math.max(0, batchTotal - pending);
+        if (completed > batchTotal) { completed = batchTotal; }
+        if (completed < 0) { completed = 0; }
+        var pct = batchTotal > 0 ? ((completed / batchTotal) * 100) : 100;
+
+        if (pending > 0) {
+          updateUploadPanel('正在写入照片库 ' + completed + '/' + batchTotal, pct, false);
+          el('up-counts').textContent = '已入库 ' + completed + ' · 队列剩余 ' + pending + ' · 共 ' + batchTotal + ' 个文件';
+          upState.importPollTimer = setTimeout(pollOnce, 500);
+          return;
+        }
+
+        clearImportPollTimer();
+        if (batchFailed > 0) {
+          var errTail = d.lastError ? (' · 原因：' + d.lastError) : '';
+          var okNum = batchDone >= 0 ? batchDone : Math.max(0, batchTotal - batchFailed);
+          updateUploadPanel('照片库写入结束：成功 ' + okNum + ' 个，失败 ' + batchFailed + ' 个' + errTail, 100, true);
+          el('up-counts').textContent = '已入库 ' + okNum + ' · 失败 ' + batchFailed + ' · 共 ' + batchTotal + ' 个文件';
+        } else {
+          updateUploadPanel('全部 ' + batchTotal + ' 个文件已写入照片库（系统通知已发送）', 100, false);
+          el('up-counts').textContent = '已入库 ' + batchTotal + ' · 失败 0 · 共 ' + batchTotal + ' 个文件';
+        }
+        fetchFileList(false);
+        var syncedModal = el('synced-modal');
+        if (syncedModal && syncedModal.className.indexOf('is-open') >= 0) {
+          fetchSyncedAlbums(false);
+        }
+      };
+      xhr.onerror = xhr.ontimeout = function () {
+        if (seq !== upState.importPollSeq || upState.running) { return; }
+        consecutiveErrors++;
+        if (consecutiveErrors < 6) {
+          upState.importPollTimer = setTimeout(pollOnce, 800);
+        }
+      };
+      try {
+        xhr.send(null);
+      } catch (e) {}
+    }
+
+    updateUploadPanel('正在写入照片库 0/' + fallbackTotal, 0, false);
+    el('up-counts').textContent = '已传完 ' + fallbackTotal + ' 个文件，正在排队写入照片库...';
+    upState.importPollTimer = setTimeout(pollOnce, 200);
+  }
+
   function finishUploadQueue() {
     clearUploadStallTimer();
     upState.running = false;
@@ -1735,6 +1815,7 @@ h1{
     var total = upState.files.length;
     var summary = '';
     var hasError = false;
+    var shouldPollIos7Import = false;
     if (upState.cancelled) {
       updateUploadPanel('已取消上传（已完成 ' + upState.doneCount + ' / ' + total + '）', (upState.doneCount / (total || 1)) * 100, true);
     } else if (upState.failedCount > 0) {
@@ -1743,8 +1824,9 @@ h1{
       summary = '上传结束：成功 ' + upState.doneCount + ' 个，失败 ' + upState.failedCount + ' 个' + errTail;
       updateUploadPanel(summary, 100, true);
     } else if (meta.host === 'ios7' && upState.queuedCount > 0) {
-      summary = '全部 ' + total + ' 个文件已极速传至 iPad，后台正按顺序写入照片库（完成后将弹出系统通知）';
-      updateUploadPanel(summary, 100, false);
+      shouldPollIos7Import = true;
+      summary = '正在写入照片库 0/' + upState.queuedCount;
+      updateUploadPanel(summary, 0, false);
     } else if (meta.host === 'ios7' && (upState.photosCount > 0 || upState.videosCount > 0)) {
       var parts = [];
       if (upState.photosCount > 0) { parts.push('照片 App ' + upState.photosCount); }
@@ -1776,7 +1858,11 @@ h1{
       }
       notifyIos7UploadComplete(hasError ? '上传结束（有失败项）' : '上传完成', notifyBody, notifyAlbum);
     }
-    fetchFileList(false);
+    if (shouldPollIos7Import) {
+      startIos7ImportStatusPolling(upState.queuedCount);
+    } else {
+      fetchFileList(false);
+    }
   }
 
   function pumpUploadPool() {
@@ -2073,6 +2159,7 @@ h1{
     });
 
     clearUploadStallTimer();
+    clearImportPollTimer();
     upState.running = true;
     upState.cancelled = false;
     upState.files = arr;
@@ -3269,6 +3356,7 @@ h1{
     }
   };
   el('btn-up-close').onclick = function () {
+    clearImportPollTimer();
     el('up-panel').className = 'dl-panel is-upload';
   };
   el('btn-album-retry').onclick = loadLocalIpadAlbums;

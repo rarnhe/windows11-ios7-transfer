@@ -4,6 +4,8 @@
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreData/CoreData.h>
+#import <ImageIO/ImageIO.h>
+#import <CoreGraphics/CoreGraphics.h>
 #include <notify.h>
 #include <dlfcn.h>
 #include <dirent.h>
@@ -35,9 +37,9 @@ static const char kEmbeddedInfoPlist[] =
     "<plist version=\"1.0\">\n"
     "<dict>\n"
     "  <key>CFBundleIdentifier</key>\n"
-    "  <string>com.local.jscdaemon</string>\n"
+    "  <string>com.local.transferd</string>\n"
     "  <key>CFBundleName</key>\n"
-    "  <string>jsc_daemon</string>\n"
+    "  <string>transferd</string>\n"
     "  <key>CFBundleVersion</key>\n"
     "  <string>1.0.0</string>\n"
     "</dict>\n"
@@ -46,11 +48,14 @@ static const char kEmbeddedInfoPlist[] =
 #pragma mark - Paths & Logging
 
 static NSString *BaseDir(void) {
-    const char *env = getenv("JSC_TOOLS_DIR");
+    const char *env = getenv("TRANSFER_DATA_DIR");
+    if (!env || env[0] == '\0') {
+        env = getenv("JSC_TOOLS_DIR");
+    }
     if (env && env[0] != '\0') {
         return [NSString stringWithUTF8String:env];
     }
-    return @"/var/mobile/JSCTools";
+    return @"/var/mobile/Library/Transfer";
 }
 
 static NSString *InboxDir(void) {
@@ -59,6 +64,10 @@ static NSString *InboxDir(void) {
 
 static NSString *VideoQueueDir(void) {
     return [BaseDir() stringByAppendingPathComponent:@"video_queue"];
+}
+
+static NSString *ThumbCacheDir(void) {
+    return [BaseDir() stringByAppendingPathComponent:@"cache"];
 }
 
 static NSString *StatePath(void) {
@@ -157,8 +166,113 @@ static void EnsureMediaDirs(void) {
     NSFileManager *fm = [NSFileManager defaultManager];
     [fm createDirectoryAtPath:InboxDir() withIntermediateDirectories:YES attributes:nil error:nil];
     [fm createDirectoryAtPath:VideoQueueDir() withIntermediateDirectories:YES attributes:nil error:nil];
+    [fm createDirectoryAtPath:ThumbCacheDir() withIntermediateDirectories:YES attributes:nil error:nil];
     CleanupOldFilesInDir(InboxDir(), 1800.0);
     CleanupOldFilesInDir(VideoQueueDir(), 1800.0);
+}
+
+static void CleanupStartupMediaDirs(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:InboxDir() withIntermediateDirectories:YES attributes:nil error:nil];
+    [fm createDirectoryAtPath:VideoQueueDir() withIntermediateDirectories:YES attributes:nil error:nil];
+    [fm createDirectoryAtPath:ThumbCacheDir() withIntermediateDirectories:YES attributes:nil error:nil];
+    // On fresh daemon launch, no active upload or queued import references inbox/ files.
+    CleanupOldFilesInDir(InboxDir(), 0.0);
+    CleanupOldFilesInDir(VideoQueueDir(), 1800.0);
+    CleanupOldFilesInDir(ThumbCacheDir(), 7.0 * 86400.0);
+}
+
+static uint64_t Fnv1a64Hash(const void *data, size_t len, uint64_t seed) {
+    const uint8_t *p = (const uint8_t *)data;
+    uint64_t h = seed;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (uint64_t)p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static NSString *EnsureThumbnailForFile(NSString *sourcePath, int maxPixelSize) {
+    if (!sourcePath || sourcePath.length == 0) return nil;
+    const char *srcC = [sourcePath UTF8String];
+    if (!srcC) return nil;
+
+    struct stat st;
+    if (stat(srcC, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
+        return nil;
+    }
+
+    int clampedSize = maxPixelSize;
+    if (clampedSize <= 0) clampedSize = 320;
+    if (clampedSize < 64) clampedSize = 64;
+    if (clampedSize > 1024) clampedSize = 1024;
+
+    NSString *cacheDir = ThumbCacheDir();
+    [[NSFileManager defaultManager] createDirectoryAtPath:cacheDir
+                              withIntermediateDirectories:YES
+                                               attributes:nil
+                                                    error:nil];
+
+    NSString *keyInput = [NSString stringWithFormat:@"%@|%lld|%ld|%d",
+                          sourcePath, (long long)st.st_size, (long)st.st_mtime, clampedSize];
+    NSData *keyData = [keyInput dataUsingEncoding:NSUTF8StringEncoding];
+    uint64_t h1 = Fnv1a64Hash(keyData.bytes, keyData.length, 14695981039346656037ULL);
+    uint64_t h2 = Fnv1a64Hash(keyData.bytes, keyData.length, 1099511628211ULL ^ (uint64_t)st.st_size);
+    NSString *cacheName = [NSString stringWithFormat:@"%016llx%016llx_%d.jpg",
+                           (unsigned long long)h1, (unsigned long long)h2, clampedSize];
+    NSString *cachePath = [cacheDir stringByAppendingPathComponent:cacheName];
+    const char *cacheC = [cachePath UTF8String];
+
+    struct stat cst;
+    if (cacheC && stat(cacheC, &cst) == 0 && S_ISREG(cst.st_mode) && cst.st_size > 0) {
+        return cachePath;
+    }
+
+    @autoreleasepool {
+        NSURL *srcUrl = [NSURL fileURLWithPath:sourcePath];
+        if (!srcUrl) return nil;
+        CGImageSourceRef imgSrc = CGImageSourceCreateWithURL((__bridge CFURLRef)srcUrl, NULL);
+        if (!imgSrc) return nil;
+
+        NSDictionary *thumbOpts = @{
+            (NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+            (NSString *)kCGImageSourceCreateThumbnailWithTransform: @YES,
+            (NSString *)kCGImageSourceThumbnailMaxPixelSize: @(clampedSize),
+            (NSString *)kCGImageSourceShouldCacheImmediately: @YES
+        };
+        CGImageRef thumbImg = CGImageSourceCreateThumbnailAtIndex(imgSrc, 0, (__bridge CFDictionaryRef)thumbOpts);
+        CFRelease(imgSrc);
+        if (!thumbImg) return nil;
+
+        NSString *tmpPath = [cachePath stringByAppendingFormat:@".%u.tmp", (unsigned)arc4random()];
+        NSURL *tmpUrl = [NSURL fileURLWithPath:tmpPath];
+        CGImageDestinationRef dest = CGImageDestinationCreateWithURL((__bridge CFURLRef)tmpUrl, CFSTR("public.jpeg"), 1, NULL);
+        if (!dest) {
+            CGImageRelease(thumbImg);
+            return nil;
+        }
+        NSDictionary *destOpts = @{
+            (NSString *)kCGImageDestinationLossyCompressionQuality: @0.78
+        };
+        CGImageDestinationAddImage(dest, thumbImg, (__bridge CFDictionaryRef)destOpts);
+        BOOL finalized = CGImageDestinationFinalize(dest);
+        CFRelease(dest);
+        CGImageRelease(thumbImg);
+
+        const char *tmpC = [tmpPath UTF8String];
+        if (!finalized || !tmpC || !cacheC) {
+            if (tmpC) unlink(tmpC);
+            return nil;
+        }
+        if (rename(tmpC, cacheC) != 0) {
+            unlink(tmpC);
+            if (stat(cacheC, &cst) == 0 && S_ISREG(cst.st_mode) && cst.st_size > 0) {
+                return cachePath;
+            }
+            return nil;
+        }
+        return cachePath;
+    }
 }
 
 static NSDateFormatter *gLogDateFormatter = nil;
@@ -259,7 +373,7 @@ static void AcquirePowerAssertion(void) {
     JscIOPMAssertionID newID = 0;
     JscIOReturn kr = gCreateAssertionFn(CFSTR("NoIdleSleepAssertion"),
                                         kJscIOPMAssertionLevelOn,
-                                        CFSTR("com.local.jscdaemon.transfer"),
+                                        CFSTR("com.local.transferd.keepalive"),
                                         &newID);
     if (kr == 0 && newID != 0) {
         gAssertionID = newID;
@@ -360,17 +474,17 @@ static int gStateSyncToken = NOTIFY_TOKEN_INVALID;
 
 static void PostStateSync(uint64_t state) {
     if (gStateSyncToken == NOTIFY_TOKEN_INVALID) {
-        notify_register_check("com.local.jsc.state", &gStateSyncToken);
+        notify_register_check("com.local.transfer.state", &gStateSyncToken);
     }
     if (gStateSyncToken != NOTIFY_TOKEN_INVALID) {
         notify_set_state(gStateSyncToken, state != 0 ? 1 : 0);
     }
-    notify_post("com.local.jsc.state");
+    notify_post("com.local.transfer.state");
 }
 
 static BOOL IsSpringBoardTweakActive(void) {
     int tok = NOTIFY_TOKEN_INVALID;
-    if (notify_register_check("com.local.jsc.tweak", &tok) != NOTIFY_STATUS_OK) {
+    if (notify_register_check("com.local.transfer.tweak", &tok) != NOTIFY_STATUS_OK) {
         return NO;
     }
     uint64_t active = 0;
@@ -381,7 +495,7 @@ static BOOL IsSpringBoardTweakActive(void) {
 
 static BOOL IsBulletinPluginActive(void) {
     int tok = NOTIFY_TOKEN_INVALID;
-    if (notify_register_check("com.local.jsc.bbplugin", &tok) != NOTIFY_STATUS_OK) {
+    if (notify_register_check("com.local.transfer.bbplugin", &tok) != NOTIFY_STATUS_OK) {
         return NO;
     }
     uint64_t active = 0;
@@ -396,7 +510,7 @@ static NSString *const kPhotosRespPlistPath = @"/var/mobile/Media/PhotoData/Tran
 
 static BOOL IsPhotosHelperActive(void) {
     int tok = NOTIFY_TOKEN_INVALID;
-    if (notify_register_check("com.local.jsc.photos.active", &tok) != NOTIFY_STATUS_OK) {
+    if (notify_register_check("com.local.transfer.photos.active", &tok) != NOTIFY_STATUS_OK) {
         return NO;
     }
     uint64_t active = 0;
@@ -432,9 +546,9 @@ static NSDictionary *InvokePhotosHelperSync(NSDictionary *reqPayload, NSTimeInte
     mutableReq[@"id"] = reqId;
 
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-    dispatch_queue_t waitQ = dispatch_queue_create("com.local.jsc.photos.wait", DISPATCH_QUEUE_SERIAL);
+    dispatch_queue_t waitQ = dispatch_queue_create("com.local.transfer.photos.wait", DISPATCH_QUEUE_SERIAL);
     int respToken = NOTIFY_TOKEN_INVALID;
-    notify_register_dispatch("com.local.jsc.photos.resp", &respToken, waitQ, ^(int token) {
+    notify_register_dispatch("com.local.transfer.photos.resp", &respToken, waitQ, ^(int token) {
         (void)token;
         dispatch_semaphore_signal(sem);
     });
@@ -444,7 +558,7 @@ static NSDictionary *InvokePhotosHelperSync(NSDictionary *reqPayload, NSTimeInte
         dispatch_semaphore_signal(lock);
         return @{@"ok": @NO, @"error": @"Failed to write PhotoData/TransferIPC/req.plist"};
     }
-    notify_post("com.local.jsc.photos.req");
+    notify_post("com.local.transfer.photos.req");
 
     NSDictionary *matchedResp = nil;
     CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + (timeoutSec > 0 ? timeoutSec : 15.0);
@@ -654,7 +768,7 @@ static ALAssetsGroup *FindEditableAlbumByNameSync(MediaImportWorker *worker, NSS
 
     if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) != 0) {
         if (outError) {
-            *outError = [NSError errorWithDomain:@"com.local.jscdaemon.media" code:-1 userInfo:@{NSLocalizedDescriptionKey: @"Timed out enumerating Photos albums"}];
+            *outError = [NSError errorWithDomain:@"com.local.transferd.media" code:-1 userInfo:@{NSLocalizedDescriptionKey: @"Timed out enumerating Photos albums"}];
         }
         return nil;
     }
@@ -692,7 +806,7 @@ static ALAssetsGroup *EnsureEditableAlbumSync(MediaImportWorker *worker, NSStrin
 
     if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) != 0) {
         if (outError) {
-            *outError = [NSError errorWithDomain:@"com.local.jscdaemon.media" code:-2 userInfo:@{NSLocalizedDescriptionKey: @"Timed out creating Photos album"}];
+            *outError = [NSError errorWithDomain:@"com.local.transferd.media" code:-2 userInfo:@{NSLocalizedDescriptionKey: @"Timed out creating Photos album"}];
         }
         return nil;
     }
@@ -1455,7 +1569,7 @@ static NSDictionary *SaveMediaToPhotosAppSync(NSString *filePath, NSString *albu
 
         long timedOut = dispatch_semaphore_wait(writeSem, dispatch_time(DISPATCH_TIME_NOW, 25 * NSEC_PER_SEC));
         if (timedOut != 0) {
-            writeErr = [NSError errorWithDomain:@"com.local.jscdaemon.media" code:-3 userInfo:@{NSLocalizedDescriptionKey: @"Timed out writing to Photos library"}];
+            writeErr = [NSError errorWithDomain:@"com.local.transferd.media" code:-3 userInfo:@{NSLocalizedDescriptionKey: @"Timed out writing to Photos library"}];
             break;
         }
         if (assetUrl && !err) {
@@ -1786,7 +1900,7 @@ static dispatch_queue_t MediaImportSerialQueue(void) {
     static dispatch_queue_t q = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        q = dispatch_queue_create("com.local.jsc.media.import.fifo", DISPATCH_QUEUE_SERIAL);
+        q = dispatch_queue_create("com.local.transfer.media.import.fifo", DISPATCH_QUEUE_SERIAL);
     });
     return q;
 }
@@ -1803,6 +1917,9 @@ static NSLock *MediaImportStateLock(void) {
 static long long gMediaPendingCount = 0;
 static long long gMediaDoneCount = 0;
 static long long gMediaFailedCount = 0;
+static long long gMediaBatchTotal = 0;
+static long long gMediaBatchDone = 0;
+static long long gMediaBatchFailed = 0;
 static NSString *gMediaLastError = nil;
 
 static NSDictionary *MediaImportStatusSnapshot(void) {
@@ -1813,6 +1930,9 @@ static NSDictionary *MediaImportStatusSnapshot(void) {
         @"pending": @(gMediaPendingCount),
         @"done": @(gMediaDoneCount),
         @"failed": @(gMediaFailedCount),
+        @"batchTotal": @(gMediaBatchTotal),
+        @"batchDone": @(gMediaBatchDone),
+        @"batchFailed": @(gMediaBatchFailed),
         @"lastError": gMediaLastError ?: @""
     };
     [lock unlock];
@@ -1830,7 +1950,14 @@ static NSDictionary *EnqueueMediaImportAsync(NSString *stagedPath, NSString *fil
 
     NSLock *lock = MediaImportStateLock();
     [lock lock];
+    if (gMediaPendingCount <= 0) {
+        gMediaBatchTotal = 0;
+        gMediaBatchDone = 0;
+        gMediaBatchFailed = 0;
+        gMediaLastError = nil;
+    }
     gMediaPendingCount++;
+    gMediaBatchTotal++;
     [lock unlock];
 
     NSString *pathCopy = [stagedPath copy];
@@ -1859,8 +1986,10 @@ static NSDictionary *EnqueueMediaImportAsync(NSString *stagedPath, NSString *fil
             if (gMediaPendingCount > 0) gMediaPendingCount--;
             if (ok) {
                 gMediaDoneCount++;
+                gMediaBatchDone++;
             } else {
                 gMediaFailedCount++;
+                gMediaBatchFailed++;
                 gMediaLastError = errText ?: @"Media import failed";
             }
             [stLock unlock];
@@ -1933,7 +2062,7 @@ static BOOL TriggerSystemUploadNotification(NSString *title, NSString *message, 
             @"ts": @([[NSDate date] timeIntervalSince1970])
         };
         if ([payload writeToFile:NotifyPlistPath() atomically:YES]) {
-            notify_post("com.local.jsc.notify");
+            notify_post("com.local.transfer.notify");
             return YES;
         }
         AppendLog(@"Failed to write .notify.plist; falling back to CFUserNotificationDisplayNotice");
@@ -1990,7 +2119,7 @@ static NSArray *ListLocalPhotosAlbumsSync(NSError **outError) {
 
     if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) != 0) {
         if (outError) {
-            *outError = [NSError errorWithDomain:@"com.local.jscdaemon.media" code:-10 userInfo:@{NSLocalizedDescriptionKey: @"Timed out listing Photos albums"}];
+            *outError = [NSError errorWithDomain:@"com.local.transferd.media" code:-10 userInfo:@{NSLocalizedDescriptionKey: @"Timed out listing Photos albums"}];
         }
         return nil;
     }
@@ -2102,7 +2231,7 @@ static int ConnectTcpHostPort(NSString *host, int port) {
 - (instancetype)init {
     self = [super init];
     if (self) {
-        _pushQueue = dispatch_queue_create("com.local.jsc.push", DISPATCH_QUEUE_SERIAL);
+        _pushQueue = dispatch_queue_create("com.local.transfer.push", DISPATCH_QUEUE_SERIAL);
         _stateLock = [[NSLock alloc] init];
         _albumName = @"";
         _currentName = @"";
@@ -2461,10 +2590,12 @@ static int ConnectTcpHostPort(NSString *host, int port) {
 @property (nonatomic, copy) NSString *remoteAddress;
 @property (nonatomic, strong) dispatch_source_t readSource;
 @property (nonatomic, strong) dispatch_source_t writeSource;
+@property (nonatomic, strong) dispatch_source_t idleTimer;
 @property (nonatomic, assign) int activeSources;
 @property (nonatomic, strong) NSMutableData *rxBuffer;
 @property (nonatomic, assign) BOOL headersParsed;
 @property (nonatomic, assign) NSUInteger headerEndOffset;
+@property (nonatomic, assign) NSUInteger consumedBytes;
 @property (nonatomic, copy) NSString *method;
 @property (nonatomic, copy) NSString *rawUrl;
 @property (nonatomic, copy) NSString *path;
@@ -2476,6 +2607,8 @@ static int ConnectTcpHostPort(NSString *host, int port) {
 @property (nonatomic, copy) NSString *uploadTempPath;
 @property (nonatomic, assign) long long uploadReceived;
 @property (nonatomic, assign) BOOL requestHandled;
+@property (nonatomic, assign) BOOL keepAlive;
+@property (nonatomic, assign) NSUInteger requestCount;
 
 @property (nonatomic, strong) NSData *txHeaderData;
 @property (nonatomic, assign) NSUInteger txHeaderOffset;
@@ -2487,6 +2620,8 @@ static int ConnectTcpHostPort(NSString *host, int port) {
 @property (nonatomic, assign) size_t fileChunkOffset;
 @property (nonatomic, assign) size_t fileChunkLen;
 @property (nonatomic, assign) BOOL closed;
+- (void)cancelIdleTimer;
+- (void)resetForNextRequest;
 - (void)closeConnection;
 @end
 
@@ -2509,6 +2644,9 @@ static int ConnectTcpHostPort(NSString *host, int port) {
 - (void)startWithUserToggle:(BOOL)isUserToggle;
 - (void)stop;
 - (void)stopHttpServer;
+- (void)armReadForConnection:(HTTPConnection *)conn withIdleTimeout:(BOOL)withTimeout;
+- (void)recycleKeepAliveConnection:(HTTPConnection *)conn;
+- (BOOL)processBufferedRequest:(HTTPConnection *)conn;
 @end
 
 @implementation HTTPConnection
@@ -2543,9 +2681,61 @@ static int ConnectTcpHostPort(NSString *host, int port) {
     }
 }
 
+- (void)cancelIdleTimer {
+    if (self.idleTimer) {
+        dispatch_source_cancel(self.idleTimer);
+        self.idleTimer = nil;
+    }
+}
+
+- (void)resetForNextRequest {
+    if (self.uploadFD >= 0) {
+        close(self.uploadFD);
+        self.uploadFD = -1;
+    }
+    if (self.uploadTempPath && self.uploadTempPath.length > 0) {
+        unlink([self.uploadTempPath UTF8String]);
+        self.uploadTempPath = nil;
+    }
+    if (self.fileFD >= 0) {
+        close(self.fileFD);
+        self.fileFD = -1;
+    }
+    if (self.consumedBytes > 0) {
+        if (self.consumedBytes >= self.rxBuffer.length) {
+            [self.rxBuffer setLength:0];
+        } else {
+            [self.rxBuffer replaceBytesInRange:NSMakeRange(0, self.consumedBytes) withBytes:NULL length:0];
+        }
+    }
+    self.consumedBytes = 0;
+    self.headersParsed = NO;
+    self.headerEndOffset = 0;
+    self.method = nil;
+    self.rawUrl = nil;
+    self.path = nil;
+    self.query = nil;
+    self.headers = nil;
+    self.contentLength = 0;
+    self.isStreamingUpload = NO;
+    self.uploadReceived = 0;
+    self.requestHandled = NO;
+    self.keepAlive = NO;
+
+    self.txHeaderData = nil;
+    self.txHeaderOffset = 0;
+    self.txBodyData = nil;
+    self.txBodyOffset = 0;
+    self.fileRemaining = 0;
+    self.fileChunkOffset = 0;
+    self.fileChunkLen = 0;
+}
+
 - (void)closeConnection {
     if (self.closed) return;
     self.closed = YES;
+
+    [self cancelIdleTimer];
 
     if (self.uploadFD >= 0) {
         close(self.uploadFD);
@@ -2705,11 +2895,91 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
     self.boundPort = 0;
 }
 
+- (void)armReadForConnection:(HTTPConnection *)conn withIdleTimeout:(BOOL)withTimeout {
+    if (!conn || conn.closed || conn.clientFD < 0) return;
+
+    [conn cancelIdleTimer];
+
+    int fd = conn.clientFD;
+    dispatch_source_t rsrc = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, self.queue);
+    if (!rsrc) {
+        [conn closeConnection];
+        return;
+    }
+
+    conn.readSource = rsrc;
+    conn.activeSources++;
+
+    __weak TransferDaemon *weakSelf = self;
+    __weak HTTPConnection *weakConn = conn;
+    dispatch_source_set_cancel_handler(rsrc, ^{
+        HTTPConnection *c = weakConn;
+        if (!c) return;
+        c.activeSources--;
+        if (c.activeSources <= 0 && c.clientFD >= 0) {
+            close(c.clientFD);
+            c.clientFD = -1;
+        }
+    });
+    dispatch_source_set_event_handler(rsrc, ^{
+        HTTPConnection *c = weakConn;
+        if (c) [weakSelf handleReadableConnection:c];
+    });
+    dispatch_resume(rsrc);
+
+    if (withTimeout) {
+        dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, self.queue);
+        if (timer) {
+            conn.idleTimer = timer;
+            dispatch_source_set_timer(timer,
+                                      dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15 * NSEC_PER_SEC)),
+                                      DISPATCH_TIME_FOREVER,
+                                      (uint64_t)(250 * NSEC_PER_MSEC));
+            dispatch_source_set_event_handler(timer, ^{
+                HTTPConnection *c = weakConn;
+                if (c && !c.closed) {
+                    [c closeConnection];
+                }
+            });
+            dispatch_resume(timer);
+        }
+    }
+}
+
+- (void)recycleKeepAliveConnection:(HTTPConnection *)conn {
+    if (!conn || conn.closed || conn.clientFD < 0 || !self.running) {
+        [conn closeConnection];
+        return;
+    }
+
+    [conn resetForNextRequest];
+
+    // Arm the new readSource BEFORE cancelling writeSource so activeSources never drops to 0.
+    [self armReadForConnection:conn withIdleTimeout:YES];
+    if (conn.writeSource) {
+        dispatch_source_cancel(conn.writeSource);
+        conn.writeSource = nil;
+    }
+
+    if (conn.rxBuffer.length > 0 && !conn.closed) {
+        __weak TransferDaemon *weakSelf = self;
+        __weak HTTPConnection *weakConn = conn;
+        dispatch_async(self.queue, ^{
+            HTTPConnection *c = weakConn;
+            if (c && !c.closed && !c.requestHandled) {
+                [weakSelf processBufferedRequest:c];
+            }
+        });
+    }
+}
+
 - (void)beginWriteForConnection:(HTTPConnection *)conn {
     if (conn.closed || conn.clientFD < 0) {
         [conn closeConnection];
         return;
     }
+
+    [conn cancelIdleTimer];
 
     int fd = conn.clientFD;
     dispatch_source_t wsrc = dispatch_source_create(DISPATCH_SOURCE_TYPE_WRITE, (uintptr_t)fd, 0, self.queue);
@@ -2725,6 +2995,7 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
         conn.readSource = nil;
     }
 
+    __weak TransferDaemon *weakSelf = self;
     __weak HTTPConnection *weakConn = conn;
     dispatch_source_set_cancel_handler(wsrc, ^{
         HTTPConnection *c = weakConn;
@@ -2796,7 +3067,12 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
                 }
             }
 
-            [c closeConnection];
+            TransferDaemon *strongSelf = weakSelf;
+            if (strongSelf && strongSelf.running && c.keepAlive && c.requestCount < 100 && !c.closed) {
+                [strongSelf recycleKeepAliveConnection:c];
+            } else {
+                [c closeConnection];
+            }
             return;
         }
     });
@@ -2804,11 +3080,22 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
     dispatch_resume(wsrc);
 }
 
+- (NSString *)connectionHeaderBlockForConnection:(HTTPConnection *)conn {
+    if (conn.keepAlive && self.running && conn.requestCount < 100) {
+        return @"Connection: keep-alive\r\nKeep-Alive: timeout=15, max=100\r\n";
+    }
+    conn.keepAlive = NO;
+    return @"Connection: close\r\n";
+}
+
 - (void)sendSimpleResponse:(HTTPConnection *)conn status:(int)status body:(NSString *)text extraHeaders:(NSDictionary *)extra {
+    if (status == 400 || status == 413 || status >= 500) {
+        conn.keepAlive = NO;
+    }
     NSData *bodyData = text ? [text dataUsingEncoding:NSUTF8StringEncoding] : [NSData data];
     NSMutableString *hdr = [NSMutableString stringWithFormat:
-        @"HTTP/1.1 %d %@\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %lu\r\nConnection: close\r\n",
-        status, ReasonPhraseForStatus(status), (unsigned long)bodyData.length];
+        @"HTTP/1.1 %d %@\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %lu\r\n%@",
+        status, ReasonPhraseForStatus(status), (unsigned long)bodyData.length, [self connectionHeaderBlockForConnection:conn]];
     for (NSString *k in extra) {
         [hdr appendFormat:@"%@: %@\r\n", k, extra[k]];
     }
@@ -2821,6 +3108,9 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
 }
 
 - (void)sendJsonResponse:(HTTPConnection *)conn status:(int)status object:(id)obj cors:(BOOL)cors {
+    if (status == 400 || status == 413 || status >= 500) {
+        conn.keepAlive = NO;
+    }
     NSData *bodyData = nil;
     if (obj) {
         bodyData = [NSJSONSerialization dataWithJSONObject:obj options:0 error:nil];
@@ -2829,8 +3119,8 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
         bodyData = [@"{}" dataUsingEncoding:NSUTF8StringEncoding];
     }
     NSMutableString *hdr = [NSMutableString stringWithFormat:
-        @"HTTP/1.1 %d %@\r\nContent-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: %lu\r\nConnection: close\r\n",
-        status, ReasonPhraseForStatus(status), (unsigned long)bodyData.length];
+        @"HTTP/1.1 %d %@\r\nContent-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: %lu\r\n%@",
+        status, ReasonPhraseForStatus(status), (unsigned long)bodyData.length, [self connectionHeaderBlockForConnection:conn]];
     if (cors) {
         [hdr appendString:@"Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\n"];
     }
@@ -3007,8 +3297,8 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
         strftime(lmBuf, sizeof(lmBuf), "%a, %d %b %Y %H:%M:%S GMT", &gm);
 
         NSMutableString *vhdr = [NSMutableString stringWithFormat:
-            @"HTTP/1.1 %d %@\r\nContent-Type: %@\r\nAccept-Ranges: bytes\r\nETag: %@\r\nLast-Modified: %s\r\nContent-Length: %lld\r\nConnection: close\r\n",
-            vStatus, ReasonPhraseForStatus(vStatus), vMime, vEtag, lmBuf, (long long)vLen];
+            @"HTTP/1.1 %d %@\r\nContent-Type: %@\r\nAccept-Ranges: bytes\r\nETag: %@\r\nLast-Modified: %s\r\nContent-Length: %lld\r\n%@",
+            vStatus, ReasonPhraseForStatus(vStatus), vMime, vEtag, lmBuf, (long long)vLen, [self connectionHeaderBlockForConnection:conn]];
         if (vHasRange) {
             [vhdr appendFormat:@"Content-Range: bytes %lld-%lld/%lld\r\n",
              (long long)vStart, (long long)vEnd, (long long)vTotal];
@@ -3166,7 +3456,13 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
         setHeaderIfMissing(@"Content-Type", @"application/octet-stream");
         setHeaderIfMissing(@"Accept-Ranges", @"bytes");
         setHeaderForce(@"Content-Length", [NSString stringWithFormat:@"%lld", (long long)contentLength]);
-        setHeaderForce(@"Connection", @"close");
+        if (conn.keepAlive && self.running && conn.requestCount < 100 && status < 500) {
+            setHeaderForce(@"Connection", @"keep-alive");
+            setHeaderForce(@"Keep-Alive", @"timeout=15, max=100");
+        } else {
+            conn.keepAlive = NO;
+            setHeaderForce(@"Connection", @"close");
+        }
 
         NSMutableString *hdr = [NSMutableString stringWithFormat:@"HTTP/1.1 %d %@\r\n", status, ReasonPhraseForStatus(status)];
         for (NSString *lk in headerOrder) {
@@ -3206,7 +3502,13 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
 
     setHeaderIfMissing(@"Content-Type", @"text/plain; charset=utf-8");
     setHeaderForce(@"Content-Length", [NSString stringWithFormat:@"%lu", (unsigned long)respBody.length]);
-    setHeaderForce(@"Connection", @"close");
+    if (conn.keepAlive && self.running && conn.requestCount < 100 && status != 400 && status != 413 && status < 500) {
+        setHeaderForce(@"Connection", @"keep-alive");
+        setHeaderForce(@"Keep-Alive", @"timeout=15, max=100");
+    } else {
+        conn.keepAlive = NO;
+        setHeaderForce(@"Connection", @"close");
+    }
 
     NSMutableString *hdr = [NSMutableString stringWithFormat:@"HTTP/1.1 %d %@\r\n", status, ReasonPhraseForStatus(status)];
     for (NSString *lk in headerOrder) {
@@ -3222,6 +3524,170 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
     [self beginWriteForConnection:conn];
 }
 
+- (BOOL)processBufferedRequest:(HTTPConnection *)conn {
+    if (conn.closed || conn.requestHandled || conn.clientFD < 0) return YES;
+
+    if (!conn.headersParsed) {
+        if (conn.rxBuffer.length > 65536) {
+            conn.keepAlive = NO;
+            conn.requestHandled = YES;
+            [self sendSimpleResponse:conn status:400 body:@"Headers too large" extraHeaders:nil];
+            return YES;
+        }
+        NSData *sep = [NSData dataWithBytes:"\r\n\r\n" length:4];
+        NSRange found = [conn.rxBuffer rangeOfData:sep options:0 range:NSMakeRange(0, conn.rxBuffer.length)];
+        if (found.location == NSNotFound) {
+            return NO;
+        }
+
+        [conn cancelIdleTimer];
+        conn.headersParsed = YES;
+        conn.headerEndOffset = found.location;
+
+        NSData *hdrData = [conn.rxBuffer subdataWithRange:NSMakeRange(0, found.location)];
+        NSString *hdrStr = [[NSString alloc] initWithData:hdrData encoding:NSISOLatin1StringEncoding] ?: @"";
+        NSArray *lines = [hdrStr componentsSeparatedByString:@"\r\n"];
+        if (lines.count == 0) {
+            conn.keepAlive = NO;
+            conn.requestHandled = YES;
+            [self sendSimpleResponse:conn status:400 body:@"Bad Request" extraHeaders:nil];
+            return YES;
+        }
+
+        NSArray *reqLine = [lines[0] componentsSeparatedByString:@" "];
+        if (reqLine.count < 2) {
+            conn.keepAlive = NO;
+            conn.requestHandled = YES;
+            [self sendSimpleResponse:conn status:400 body:@"Bad Request" extraHeaders:nil];
+            return YES;
+        }
+
+        conn.method = [reqLine[0] uppercaseString];
+        conn.rawUrl = reqLine[1];
+        NSString *httpVer = (reqLine.count >= 3) ? [reqLine[2] uppercaseString] : @"HTTP/1.0";
+        NSRange qMark = [conn.rawUrl rangeOfString:@"?"];
+        if (qMark.location == NSNotFound) {
+            conn.path = conn.rawUrl;
+            conn.query = @"";
+        } else {
+            conn.path = [conn.rawUrl substringToIndex:qMark.location];
+            conn.query = [conn.rawUrl substringFromIndex:qMark.location + 1];
+        }
+
+        NSMutableDictionary *parsedHeaders = [[NSMutableDictionary alloc] init];
+        for (NSUInteger i = 1; i < lines.count; i++) {
+            NSString *line = lines[i];
+            NSRange colon = [line rangeOfString:@":"];
+            if (colon.location == NSNotFound) continue;
+            NSString *k = [[line substringToIndex:colon.location] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]].lowercaseString;
+            NSString *v = [[line substringFromIndex:colon.location + 1] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            if (k.length > 0) {
+                parsedHeaders[k] = v;
+            }
+        }
+        conn.headers = parsedHeaders;
+
+        NSString *connHdr = [parsedHeaders[@"connection"] lowercaseString] ?: @"";
+        BOOL wantsKeepAlive = NO;
+        if ([httpVer hasPrefix:@"HTTP/1.1"]) {
+            wantsKeepAlive = ([connHdr rangeOfString:@"close"].location == NSNotFound);
+        } else {
+            wantsKeepAlive = ([connHdr rangeOfString:@"keep-alive"].location != NSNotFound);
+        }
+        conn.requestCount++;
+        conn.keepAlive = wantsKeepAlive && (conn.requestCount < 100);
+
+        BOOL isUploadPost = [conn.method isEqualToString:@"POST"] && [conn.path isEqualToString:@"/api/upload"];
+        long long maxLen = isUploadPost ? (512LL * 1024LL * 1024LL) : (16LL * 1024LL * 1024LL);
+        NSString *clStr = parsedHeaders[@"content-length"];
+        long long cl = clStr ? strtoll([clStr UTF8String], NULL, 10) : 0;
+        if (cl < 0 || cl > maxLen) {
+            conn.keepAlive = NO;
+            conn.requestHandled = YES;
+            [self sendSimpleResponse:conn status:413 body:@"Payload Too Large" extraHeaders:nil];
+            return YES;
+        }
+        conn.contentLength = cl;
+
+        if (isUploadPost) {
+            EnsureMediaDirs();
+            NSString *tmpName = [NSString stringWithFormat:@".stream-%u-%llu.part",
+                                 (unsigned)arc4random(),
+                                 (unsigned long long)([[NSDate date] timeIntervalSince1970] * 1000.0)];
+            NSString *tmpPath = [InboxDir() stringByAppendingPathComponent:tmpName];
+            int ufd = open([tmpPath UTF8String], O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (ufd < 0) {
+                conn.keepAlive = NO;
+                conn.requestHandled = YES;
+                [self sendSimpleResponse:conn status:500 body:@"Cannot create temp upload file" extraHeaders:nil];
+                return YES;
+            }
+            conn.isStreamingUpload = YES;
+            conn.uploadFD = ufd;
+            conn.uploadTempPath = tmpPath;
+            conn.uploadReceived = 0;
+
+            NSUInteger bodyStart = conn.headerEndOffset + 4;
+            NSData *trailingData = nil;
+            if (conn.rxBuffer.length > bodyStart) {
+                size_t avail = conn.rxBuffer.length - bodyStart;
+                size_t toWrite = (avail > (size_t)conn.contentLength) ? (size_t)conn.contentLength : avail;
+                const uint8_t *ptr = (const uint8_t *)conn.rxBuffer.bytes + bodyStart;
+                if (toWrite > 0 && !WriteAllFD(ufd, ptr, toWrite)) {
+                    conn.keepAlive = NO;
+                    conn.requestHandled = YES;
+                    [self sendSimpleResponse:conn status:500 body:@"Failed to write upload body" extraHeaders:nil];
+                    return YES;
+                }
+                conn.uploadReceived += (long long)toWrite;
+                if (avail > toWrite) {
+                    trailingData = [NSData dataWithBytes:(ptr + toWrite) length:(avail - toWrite)];
+                }
+            }
+            [conn.rxBuffer setLength:0];
+            if (trailingData) {
+                [conn.rxBuffer appendData:trailingData];
+            }
+            conn.consumedBytes = 0;
+
+            NSString *expectHdr = parsedHeaders[@"expect"];
+            if (expectHdr && [[expectHdr lowercaseString] rangeOfString:@"100-continue"].location != NSNotFound) {
+                static const char kContinue[] = "HTTP/1.1 100 Continue\r\n\r\n";
+                ssize_t cw = write(conn.clientFD, kContinue, sizeof(kContinue) - 1);
+                (void)cw;
+            }
+
+            if (conn.uploadReceived >= conn.contentLength) {
+                close(conn.uploadFD);
+                conn.uploadFD = -1;
+                conn.requestHandled = YES;
+                [self dispatchHTTPRequest:conn];
+                if (conn.readSource) {
+                    dispatch_source_cancel(conn.readSource);
+                    conn.readSource = nil;
+                }
+                return YES;
+            }
+            return NO;
+        }
+    }
+
+    if (!conn.isStreamingUpload) {
+        NSUInteger needed = conn.headerEndOffset + 4 + (NSUInteger)conn.contentLength;
+        if (conn.rxBuffer.length >= needed) {
+            conn.consumedBytes = needed;
+            conn.requestHandled = YES;
+            [self dispatchHTTPRequest:conn];
+            if (conn.readSource) {
+                dispatch_source_cancel(conn.readSource);
+                conn.readSource = nil;
+            }
+            return YES;
+        }
+    }
+    return NO;
+}
+
 - (void)handleReadableConnection:(HTTPConnection *)conn {
     if (conn.closed || conn.requestHandled || conn.clientFD < 0) return;
 
@@ -3232,12 +3698,18 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
         ssize_t n = read(conn.clientFD, buf, sizeof(buf));
         if (n > 0) {
             if (conn.isStreamingUpload) {
-                if (conn.uploadFD < 0 || !WriteAllFD(conn.uploadFD, buf, (size_t)n)) {
+                long long rem = conn.contentLength - conn.uploadReceived;
+                size_t toWrite = (rem > 0 && (long long)n > rem) ? (size_t)rem : (size_t)n;
+                if (toWrite > 0 && (conn.uploadFD < 0 || !WriteAllFD(conn.uploadFD, buf, toWrite))) {
+                    conn.keepAlive = NO;
                     conn.requestHandled = YES;
                     [self sendSimpleResponse:conn status:500 body:@"Failed to write upload stream" extraHeaders:nil];
                     return;
                 }
-                conn.uploadReceived += (long long)n;
+                conn.uploadReceived += (long long)toWrite;
+                if ((size_t)n > toWrite) {
+                    [conn.rxBuffer appendBytes:(buf + toWrite) length:((size_t)n - toWrite)];
+                }
                 if (conn.uploadReceived >= conn.contentLength) {
                     close(conn.uploadFD);
                     conn.uploadFD = -1;
@@ -3262,135 +3734,8 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
             return;
         }
 
-        if (!conn.headersParsed) {
-            if (conn.rxBuffer.length > 65536) {
-                conn.requestHandled = YES;
-                [self sendSimpleResponse:conn status:400 body:@"Headers too large" extraHeaders:nil];
-                return;
-            }
-            NSData *sep = [NSData dataWithBytes:"\r\n\r\n" length:4];
-            NSRange found = [conn.rxBuffer rangeOfData:sep options:0 range:NSMakeRange(0, conn.rxBuffer.length)];
-            if (found.location == NSNotFound) {
-                continue;
-            }
-
-            conn.headersParsed = YES;
-            conn.headerEndOffset = found.location;
-
-            NSData *hdrData = [conn.rxBuffer subdataWithRange:NSMakeRange(0, found.location)];
-            NSString *hdrStr = [[NSString alloc] initWithData:hdrData encoding:NSISOLatin1StringEncoding] ?: @"";
-            NSArray *lines = [hdrStr componentsSeparatedByString:@"\r\n"];
-            if (lines.count == 0) {
-                conn.requestHandled = YES;
-                [self sendSimpleResponse:conn status:400 body:@"Bad Request" extraHeaders:nil];
-                return;
-            }
-
-            NSArray *reqLine = [lines[0] componentsSeparatedByString:@" "];
-            if (reqLine.count < 2) {
-                conn.requestHandled = YES;
-                [self sendSimpleResponse:conn status:400 body:@"Bad Request" extraHeaders:nil];
-                return;
-            }
-
-            conn.method = [reqLine[0] uppercaseString];
-            conn.rawUrl = reqLine[1];
-            NSRange qMark = [conn.rawUrl rangeOfString:@"?"];
-            if (qMark.location == NSNotFound) {
-                conn.path = conn.rawUrl;
-                conn.query = @"";
-            } else {
-                conn.path = [conn.rawUrl substringToIndex:qMark.location];
-                conn.query = [conn.rawUrl substringFromIndex:qMark.location + 1];
-            }
-
-            NSMutableDictionary *parsedHeaders = [[NSMutableDictionary alloc] init];
-            for (NSUInteger i = 1; i < lines.count; i++) {
-                NSString *line = lines[i];
-                NSRange colon = [line rangeOfString:@":"];
-                if (colon.location == NSNotFound) continue;
-                NSString *k = [[line substringToIndex:colon.location] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]].lowercaseString;
-                NSString *v = [[line substringFromIndex:colon.location + 1] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-                if (k.length > 0) {
-                    parsedHeaders[k] = v;
-                }
-            }
-            conn.headers = parsedHeaders;
-
-            BOOL isUploadPost = [conn.method isEqualToString:@"POST"] && [conn.path isEqualToString:@"/api/upload"];
-            long long maxLen = isUploadPost ? (512LL * 1024LL * 1024LL) : (16LL * 1024LL * 1024LL);
-            NSString *clStr = parsedHeaders[@"content-length"];
-            long long cl = clStr ? strtoll([clStr UTF8String], NULL, 10) : 0;
-            if (cl < 0 || cl > maxLen) {
-                conn.requestHandled = YES;
-                [self sendSimpleResponse:conn status:413 body:@"Payload Too Large" extraHeaders:nil];
-                return;
-            }
-            conn.contentLength = cl;
-
-            if (isUploadPost) {
-                EnsureMediaDirs();
-                NSString *tmpName = [NSString stringWithFormat:@".stream-%u-%llu.part",
-                                     (unsigned)arc4random(),
-                                     (unsigned long long)([[NSDate date] timeIntervalSince1970] * 1000.0)];
-                NSString *tmpPath = [InboxDir() stringByAppendingPathComponent:tmpName];
-                int ufd = open([tmpPath UTF8String], O_WRONLY | O_CREAT | O_TRUNC, 0644);
-                if (ufd < 0) {
-                    conn.requestHandled = YES;
-                    [self sendSimpleResponse:conn status:500 body:@"Cannot create temp upload file" extraHeaders:nil];
-                    return;
-                }
-                conn.isStreamingUpload = YES;
-                conn.uploadFD = ufd;
-                conn.uploadTempPath = tmpPath;
-                conn.uploadReceived = 0;
-
-                NSUInteger bodyStart = conn.headerEndOffset + 4;
-                if (conn.rxBuffer.length > bodyStart) {
-                    size_t avail = conn.rxBuffer.length - bodyStart;
-                    const uint8_t *ptr = (const uint8_t *)conn.rxBuffer.bytes + bodyStart;
-                    if (!WriteAllFD(ufd, ptr, avail)) {
-                        conn.requestHandled = YES;
-                        [self sendSimpleResponse:conn status:500 body:@"Failed to write upload body" extraHeaders:nil];
-                        return;
-                    }
-                    conn.uploadReceived += (long long)avail;
-                }
-                [conn.rxBuffer setLength:0];
-
-                NSString *expectHdr = parsedHeaders[@"expect"];
-                if (expectHdr && [[expectHdr lowercaseString] rangeOfString:@"100-continue"].location != NSNotFound) {
-                    static const char kContinue[] = "HTTP/1.1 100 Continue\r\n\r\n";
-                    ssize_t cw = write(conn.clientFD, kContinue, sizeof(kContinue) - 1);
-                    (void)cw;
-                }
-
-                if (conn.uploadReceived >= conn.contentLength) {
-                    close(conn.uploadFD);
-                    conn.uploadFD = -1;
-                    conn.requestHandled = YES;
-                    [self dispatchHTTPRequest:conn];
-                    if (conn.readSource) {
-                        dispatch_source_cancel(conn.readSource);
-                        conn.readSource = nil;
-                    }
-                    return;
-                }
-                continue;
-            }
-        }
-
-        if (!conn.isStreamingUpload) {
-            NSUInteger needed = conn.headerEndOffset + 4 + (NSUInteger)conn.contentLength;
-            if (conn.rxBuffer.length >= needed) {
-                conn.requestHandled = YES;
-                [self dispatchHTTPRequest:conn];
-                if (conn.readSource) {
-                    dispatch_source_cancel(conn.readSource);
-                    conn.readSource = nil;
-                }
-                return;
-            }
+        if ([self processBufferedRequest:conn]) {
+            return;
         }
     }
 }
@@ -3424,31 +3769,8 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
         conn.clientFD = clientFD;
         conn.remoteAddress = [NSString stringWithUTF8String:ipBuf];
 
-        dispatch_source_t rsrc = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)clientFD, 0, self.queue);
-        if (!rsrc) {
-            close(clientFD);
-            continue;
-        }
-        conn.readSource = rsrc;
-        conn.activeSources = 1;
         [self.activeConnections addObject:conn];
-
-        __weak TransferDaemon *weakSelf = self;
-        __weak HTTPConnection *weakConn = conn;
-        dispatch_source_set_cancel_handler(rsrc, ^{
-            HTTPConnection *c = weakConn;
-            if (!c) return;
-            c.activeSources--;
-            if (c.activeSources <= 0 && c.clientFD >= 0) {
-                close(c.clientFD);
-                c.clientFD = -1;
-            }
-        });
-        dispatch_source_set_event_handler(rsrc, ^{
-            HTTPConnection *c = weakConn;
-            if (c) [weakSelf handleReadableConnection:c];
-        });
-        dispatch_resume(rsrc);
+        [self armReadForConnection:conn withIdleTimeout:YES];
     }
 }
 
@@ -3787,6 +4109,16 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
         return BaseDir();
     };
 
+    ctx[@"__ios7GetThumbnail"] = ^NSString *(JSValue *pathVal, JSValue *sizeVal) {
+        if (!pathVal || pathVal.isUndefined || pathVal.isNull) {
+            return @"";
+        }
+        NSString *srcPath = [pathVal toString];
+        int maxPx = (sizeVal && !sizeVal.isUndefined && !sizeVal.isNull) ? [sizeVal toInt32] : 320;
+        NSString *thumbPath = EnsureThumbnailForFile(srcPath, maxPx);
+        return thumbPath ?: @"";
+    };
+
     ctx[@"__ios7SaveToPhotos"] = ^NSDictionary *(JSValue *pathVal, JSValue *albumVal, JSValue *isVideoVal) {
         NSString *stagedPath = (pathVal && !pathVal.isUndefined && !pathVal.isNull) ? [pathVal toString] : @"";
         NSString *albumName = (albumVal && !albumVal.isUndefined && !albumVal.isNull) ? [albumVal toString] : @"";
@@ -3929,18 +4261,18 @@ int main(int argc, char *argv[]) {
     @autoreleasepool {
         signal(SIGPIPE, SIG_IGN);
         EnsureBaseDir();
-        EnsureMediaDirs();
+        CleanupStartupMediaDirs();
         WriteDaemonPid();
 
-        dispatch_queue_t jscQueue = dispatch_queue_create("com.local.jsc.queue", DISPATCH_QUEUE_SERIAL);
-        TransferDaemon *daemon = [[TransferDaemon alloc] initWithQueue:jscQueue];
+        dispatch_queue_t transferQueue = dispatch_queue_create("com.local.transfer.queue", DISPATCH_QUEUE_SERIAL);
+        TransferDaemon *daemon = [[TransferDaemon alloc] initWithQueue:transferQueue];
 
         uint64_t initialState = ReadPersistedState();
         int notifyToken = 0;
         int startToken = 0;
         int stopToken = 0;
 
-        uint32_t status = notify_register_dispatch("com.local.jsc.toggle", &notifyToken, jscQueue, ^(int token) {
+        uint32_t status = notify_register_dispatch("com.local.transfer.toggle", &notifyToken, transferQueue, ^(int token) {
             uint64_t rawState = 0;
             uint32_t gst = notify_get_state(token, &rawState);
             uint64_t normalized = (gst == NOTIFY_STATUS_OK) ? ((rawState != 0) ? 1 : 0) : ReadPersistedState();
@@ -3957,7 +4289,7 @@ int main(int argc, char *argv[]) {
             }
         });
 
-        notify_register_dispatch("com.local.jsc.start", &startToken, jscQueue, ^(int token) {
+        notify_register_dispatch("com.local.transfer.start", &startToken, transferQueue, ^(int token) {
             (void)token;
             WritePersistedState(1);
             if (status == NOTIFY_STATUS_OK) {
@@ -3968,7 +4300,7 @@ int main(int argc, char *argv[]) {
             }
         });
 
-        notify_register_dispatch("com.local.jsc.stop", &stopToken, jscQueue, ^(int token) {
+        notify_register_dispatch("com.local.transfer.stop", &stopToken, transferQueue, ^(int token) {
             (void)token;
             WritePersistedState(0);
             if (status == NOTIFY_STATUS_OK) {
@@ -3987,11 +4319,11 @@ int main(int argc, char *argv[]) {
         }
         PostStateSync(initialState);
 
-        AppendLog([NSString stringWithFormat:@"jsc_daemon initialized (pid=%d, uid=%d, bootState=%llu)",
+        AppendLog([NSString stringWithFormat:@"transferd initialized (pid=%d, uid=%d, bootState=%llu)",
                    (int)getpid(), (int)getuid(), (unsigned long long)initialState]);
 
         if (initialState == 1) {
-            dispatch_async(jscQueue, ^{
+            dispatch_async(transferQueue, ^{
                 [daemon startWithUserToggle:NO];
             });
         }

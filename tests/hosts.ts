@@ -85,6 +85,10 @@ function testIos7VmSandbox(sampleDir: string): void {
       fs.unlinkSync(filePath);
       return true;
     },
+    __ios7GetThumbnail: (filePath: string, maxPx: number) => {
+      if (!filePath || maxPx !== 320) return '';
+      return `${filePath}.thumb320.jpg`;
+    },
     __ios7HttpStart: (port: number, handler: (req: any) => any) => {
       boundPort = port || 8787;
       httpHandler = handler;
@@ -109,6 +113,7 @@ function testIos7VmSandbox(sampleDir: string): void {
   const homeResp = httpHandler!({ method: 'GET', url: '/', path: '/', query: '', headers: {}, bodyText: '', remoteAddress: '192.168.1.10' });
   assert.equal(homeResp.status, 200);
   assert(String(homeResp.bodyText).includes('btn-upload'));
+  assert(String(homeResp.bodyText).includes('api/import-status'));
   const scriptMatches = [...String(homeResp.bodyText).matchAll(/<script>([\s\S]*?)<\/script>/g)];
   assert(scriptMatches.length > 0);
   for (const m of scriptMatches) {
@@ -162,6 +167,20 @@ function testIos7VmSandbox(sampleDir: string): void {
   const uploaded1 = apiJson.files.find((f: any) => f.name === '101APPLE/image.jpg');
   const uploaded2 = apiJson.files.find((f: any) => f.name === '101APPLE/image_1.jpg');
   assert(uploaded1 && uploaded2);
+
+  // GET /thumb/:id -> resolved via __ios7GetThumbnail(full, 320)
+  const thumbResp = httpHandler!({
+    method: 'GET',
+    url: `/thumb/${uploaded1.id}`,
+    path: `/thumb/${uploaded1.id}`,
+    query: '',
+    headers: {},
+    bodyText: '',
+    remoteAddress: '192.168.1.10'
+  });
+  assert.equal(thumbResp.status, 200);
+  assert.equal(thumbResp.headers['Content-Type'], 'image/jpeg');
+  assert(String(thumbResp.filePath).endsWith('.thumb320.jpg'));
 
   for (const dto of [uploaded1, uploaded2]) {
     const delResp = httpHandler!({

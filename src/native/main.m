@@ -16,10 +16,10 @@
 
 extern char **environ;
 
-static NSString *const kBaseDirPath = @"/var/mobile/JSCTools";
-static NSString *const kStateFilePath = @"/var/mobile/JSCTools/.state";
-static NSString *const kDaemonPidPath = @"/var/mobile/JSCTools/daemon.pid";
-static NSString *const kDaemonBinPath = @"/usr/local/bin/jsc_daemon";
+static NSString *const kBaseDirPath = @"/var/mobile/Library/Transfer";
+static NSString *const kStateFilePath = @"/var/mobile/Library/Transfer/.state";
+static NSString *const kDaemonPidPath = @"/var/mobile/Library/Transfer/daemon.pid";
+static NSString *const kDaemonBinPath = @"/usr/local/bin/transferd";
 
 static BOOL ReadDiskState(void) {
     NSString *raw = [NSString stringWithContentsOfFile:kStateFilePath encoding:NSUTF8StringEncoding error:nil];
@@ -90,7 +90,7 @@ static void EnsureDaemonRunning(void) {
         return;
     }
 
-    NSString *bundledBin = [[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:@"daemon/jsc_daemon"];
+    NSString *bundledBin = [[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:@"daemon/transferd"];
     const char *candidates[2] = {
         [kDaemonBinPath UTF8String],
         [bundledBin UTF8String]
@@ -128,7 +128,7 @@ static void SuspendAndExit(UIApplication *application, double delaySec) {
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     int token = 0;
     uint64_t currentState = ReadDiskState() ? 1 : 0;
-    uint32_t regStatus = notify_register_check("com.local.jsc.toggle", &token);
+    uint32_t regStatus = notify_register_check("com.local.transfer.toggle", &token);
     if (regStatus == NOTIFY_STATUS_OK) {
         uint64_t nState = 0;
         if (notify_get_state(token, &nState) == NOTIFY_STATUS_OK && nState != 0) {
@@ -141,8 +141,8 @@ static void SuspendAndExit(UIApplication *application, double delaySec) {
     if (regStatus == NOTIFY_STATUS_OK) {
         notify_set_state(token, nextState);
     }
-    notify_post(nextState != 0 ? "com.local.jsc.start" : "com.local.jsc.stop");
-    notify_post("com.local.jsc.toggle");
+    notify_post(nextState != 0 ? "com.local.transfer.start" : "com.local.transfer.stop");
+    notify_post("com.local.transfer.toggle");
 
     application.applicationIconBadgeNumber = 0;
     AudioServicesPlaySystemSound(nextState != 0 ? 1104 : 1105);

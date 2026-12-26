@@ -87,6 +87,7 @@ export interface CatalogPort {
   hasArchive(): boolean;
   canWrite?(): boolean;
   resolveImage?(item: SharedItem, kind: 'thumb' | 'view'): Promise<string>;
+  resolveThumbnail?(item: SharedItem): { filePath: string; mime: string } | null;
   writeFileChunk?(relFolder: string, fileName: string, bodyBase64: string, append: boolean, isFinal?: boolean): WriteChunkResult;
   commitUploadFile?(
     relFolder: string,
