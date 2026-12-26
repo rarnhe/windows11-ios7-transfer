@@ -13,26 +13,37 @@
 static NSString *const kIpcDirPath = @"/var/mobile/Media/PhotoData/TransferIPC";
 static NSString *const kReqPlistPath = @"/var/mobile/Media/PhotoData/TransferIPC/req.plist";
 static NSString *const kRespPlistPath = @"/var/mobile/Media/PhotoData/TransferIPC/resp.plist";
+static NSString *const kDeepLinkPlistPath = @"/var/mobile/Media/PhotoData/TransferIPC/deeplink.plist";
+static NSString *const kFallbackDeepLinkPlistPath = @"/var/mobile/Library/Transfer/deeplink.plist";
 static NSString *const kHelperLogPath = @"/var/mobile/Media/PhotoData/TransferIPC/photos.log";
 static const off_t kMaxHelperLogBytes = 2 * 1024 * 1024;
 
 static const char *kNotifyPhotosActive = "com.local.transfer.photos.active";
 static const char *kNotifyPhotosReq = "com.local.transfer.photos.req";
 static const char *kNotifyPhotosResp = "com.local.transfer.photos.resp";
+static const char *kNotifyVideosOpen = "com.local.transfer.videos.open";
 
 static int gPhotosActiveToken = NOTIFY_TOKEN_INVALID;
 static int gPhotosReqWatchToken = NOTIFY_TOKEN_INVALID;
+static int gVideosOpenWatchToken = NOTIFY_TOKEN_INVALID;
 static dispatch_queue_t gPhotosIpcQueue = nil;
 static NSString *gLastProcessedReqId = nil;
 static NSString *gHelperTag = @"PhotosHelper";
 
-// MobileSlideShow deep-link state (no UIKit static linkage)
+// MobileSlideShow & Videos deep-link state (no UIKit/MediaPlayer static linkage)
 static NSString *gPendingTargetAlbumName = nil;
+static NSString *gPendingTargetVideoName = nil;
 static BOOL (*orig_PhotosApp_openURLSourceAnnotation)(id, SEL, id, id, id, id) = NULL;
 static BOOL (*orig_PhotosApp_handleOpenURL)(id, SEL, id, id) = NULL;
 static BOOL (*orig_PhotosApp_didFinishLaunchingWithOptions)(id, SEL, id, id) = NULL;
 static void (*orig_PhotosApp_applicationOpenURL)(id, SEL, id) = NULL;
 static void (*orig_PhotosApp_didBecomeActive)(id, SEL, id) = NULL;
+
+static BOOL (*orig_VideosApp_openURLSourceAnnotation)(id, SEL, id, id, id, id) = NULL;
+static BOOL (*orig_VideosApp_handleOpenURL)(id, SEL, id, id) = NULL;
+static BOOL (*orig_VideosApp_didFinishLaunchingWithOptions)(id, SEL, id, id) = NULL;
+static void (*orig_VideosApp_applicationOpenURL)(id, SEL, id) = NULL;
+static void (*orig_VideosApp_didBecomeActive)(id, SEL, id) = NULL;
 
 static void EnsureIpcDir(void) {
     [[NSFileManager defaultManager] createDirectoryAtPath:kIpcDirPath
@@ -1208,6 +1219,52 @@ static void HandlePhotosIpcRequest(void) {
     notify_post(kNotifyPhotosResp);
 }
 
+static NSDictionary *ConsumePendingDeepLinkForApp(NSString *expectedApp) {
+    if (!expectedApp || expectedApp.length == 0) return nil;
+    NSArray *paths = @[kDeepLinkPlistPath, kFallbackDeepLinkPlistPath];
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    NSDictionary *matched = nil;
+
+    for (NSString *path in paths) {
+        NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:path];
+        if (!dict || ![dict isKindOfClass:[NSDictionary class]]) continue;
+        NSString *app = [dict[@"app"] isKindOfClass:[NSString class]] ? dict[@"app"] : @"";
+        if (![app isEqualToString:expectedApp]) continue;
+        double ts = [dict[@"ts"] respondsToSelector:@selector(doubleValue)] ? [dict[@"ts"] doubleValue] : 0;
+        if (ts > 0 && fabs(now - ts) <= 30.0) {
+            matched = dict;
+            break;
+        }
+        // Stale entry for this app: remove it
+        unlink([path UTF8String]);
+    }
+
+    if (matched) {
+        for (NSString *path in paths) {
+            NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:path];
+            if ([dict isKindOfClass:[NSDictionary class]] &&
+                [dict[@"app"] isKindOfClass:[NSString class]] &&
+                [dict[@"app"] isEqualToString:expectedApp]) {
+                unlink([path UTF8String]);
+            }
+        }
+    }
+    return matched;
+}
+
+static void ClearPendingDeepLinkForApp(NSString *expectedApp) {
+    if (!expectedApp || expectedApp.length == 0) return;
+    NSArray *paths = @[kDeepLinkPlistPath, kFallbackDeepLinkPlistPath];
+    for (NSString *path in paths) {
+        NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:path];
+        if ([dict isKindOfClass:[NSDictionary class]] &&
+            [dict[@"app"] isKindOfClass:[NSString class]] &&
+            [dict[@"app"] isEqualToString:expectedApp]) {
+            unlink([path UTF8String]);
+        }
+    }
+}
+
 // --- MobileSlideShow (Photos.app) Deep-Link Navigation (Zero UIKit Static Linkage) ---
 
 static NSManagedObject *FindAlbumByTitleForNavigation(NSString *albumName) {
@@ -1220,6 +1277,33 @@ static NSManagedObject *FindAlbumByTitleForNavigation(NSString *albumName) {
     if (!moc || ![moc isKindOfClass:[NSManagedObjectContext class]]) return nil;
 
     NSEntityDescription *albumEnt = FindAlbumEntity(moc);
+
+    // Special sentinel for Camera Roll (loose photo uploads)
+    if ([albumName isEqualToString:@"__camera_roll__"]) {
+        NSArray *selectors = @[@"savedPhotosAlbum", @"cameraRollAlbum", @"allPhotosAlbum"];
+        for (NSString *selName in selectors) {
+            SEL sel = NSSelectorFromString(selName);
+            if ([pl respondsToSelector:sel]) {
+                id obj = ((id (*)(id, SEL))[pl methodForSelector:sel])(pl, sel);
+                if (obj) {
+                    return (NSManagedObject *)obj;
+                }
+            }
+        }
+        if (albumEnt) {
+            NSFetchRequest *crReq = [[NSFetchRequest alloc] init];
+            crReq.entity = albumEnt;
+            crReq.fetchLimit = 1;
+            crReq.predicate = [NSPredicate predicateWithFormat:@"kind == %d OR kind == %d", 1000, 1613];
+            NSError *crErr = nil;
+            NSArray *crRes = [moc executeFetchRequest:crReq error:&crErr];
+            if (!crErr && crRes.count > 0 && [crRes[0] isKindOfClass:[NSManagedObject class]]) {
+                return (NSManagedObject *)crRes[0];
+            }
+        }
+        return nil;
+    }
+
     if (!albumEnt) return nil;
 
     // Prefer independent synced album (kind=1550) first
@@ -1461,6 +1545,19 @@ static void SchedulePendingAlbumNavigation(void) {
     });
 }
 
+static void CheckPendingPhotosDeepLinkFromIPC(void) {
+    NSDictionary *pending = ConsumePendingDeepLinkForApp(@"photos");
+    if (!pending) return;
+    NSString *album = [pending[@"album"] isKindOfClass:[NSString class]] ? pending[@"album"] : @"";
+    album = [album stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (album.length == 0) {
+        album = @"__camera_roll__";
+    }
+    gPendingTargetAlbumName = [album copy];
+    PhotosHelperLog([NSString stringWithFormat:@"Consumed IPC deep-link for Photos album '%@'", gPendingTargetAlbumName]);
+    SchedulePendingAlbumNavigation();
+}
+
 static BOOL HandlePhotosDeepLinkURL(id urlObj) {
     if (!urlObj || ![urlObj isKindOfClass:[NSURL class]]) return NO;
     NSURL *url = (NSURL *)urlObj;
@@ -1471,6 +1568,7 @@ static BOOL HandlePhotosDeepLinkURL(id urlObj) {
     albumName = [albumName stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (albumName.length == 0) return NO;
 
+    ClearPendingDeepLinkForApp(@"photos");
     gPendingTargetAlbumName = [albumName copy];
     PhotosHelperLog([NSString stringWithFormat:@"Received deep-link for album '%@'", gPendingTargetAlbumName]);
     SchedulePendingAlbumNavigation();
@@ -1499,11 +1597,15 @@ static BOOL hook_PhotosApp_didFinishLaunchingWithOptions(id self, SEL _cmd, id a
     BOOL res = orig_PhotosApp_didFinishLaunchingWithOptions
         ? orig_PhotosApp_didFinishLaunchingWithOptions(self, _cmd, app, launchOptions)
         : YES;
+    BOOL handledUrl = NO;
     if ([launchOptions isKindOfClass:[NSDictionary class]]) {
         id launchUrl = ((NSDictionary *)launchOptions)[@"UIApplicationLaunchOptionsURLKey"];
         if (launchUrl) {
-            HandlePhotosDeepLinkURL(launchUrl);
+            handledUrl = HandlePhotosDeepLinkURL(launchUrl);
         }
+    }
+    if (!handledUrl) {
+        CheckPendingPhotosDeepLinkFromIPC();
     }
     return res;
 }
@@ -1521,6 +1623,7 @@ static void hook_PhotosApp_didBecomeActive(id self, SEL _cmd, id app) {
     if (orig_PhotosApp_didBecomeActive) {
         orig_PhotosApp_didBecomeActive(self, _cmd, app);
     }
+    CheckPendingPhotosDeepLinkFromIPC();
     if (gPendingTargetAlbumName && gPendingTargetAlbumName.length > 0) {
         SchedulePendingAlbumNavigation();
     }
@@ -1567,7 +1670,450 @@ static void InstallPhotosAppDeepLinkHooks(void) {
             }
         }
     }
+
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserverForName:@"UIApplicationDidBecomeActiveNotification"
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *note) {
+        (void)note;
+        CheckPendingPhotosDeepLinkFromIPC();
+        if (gPendingTargetAlbumName && gPendingTargetAlbumName.length > 0) {
+            SchedulePendingAlbumNavigation();
+        }
+    }];
     PhotosHelperLog(@"Installed MobileSlideShow deep-link hooks");
+}
+
+// --- Videos.app (com.apple.videos) Deep-Link Playback (Zero UIKit/MediaPlayer Static Linkage) ---
+
+static void EnsureMediaPlayerLoaded(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        dlopen("/System/Library/Frameworks/MediaPlayer.framework/MediaPlayer", RTLD_LAZY);
+    });
+}
+
+static NSString *MediaPlayerStringSymbol(const char *symName, NSString *fallback) {
+    void *ptr = dlsym(RTLD_DEFAULT, symName);
+    if (ptr) {
+        NSString * __unsafe_unretained *strPtr = (NSString * __unsafe_unretained *)ptr;
+        if (*strPtr && [*strPtr isKindOfClass:[NSString class]]) {
+            return *strPtr;
+        }
+    }
+    return fallback;
+}
+
+static NSString *NormalizeVideoTitleKey(NSString *raw) {
+    if (!raw || raw.length == 0) return @"";
+    NSString *trimmed = [[raw lastPathComponent] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *stripped = [trimmed stringByDeletingPathExtension];
+    if (stripped.length > 0) {
+        return [stripped lowercaseString];
+    }
+    return [trimmed lowercaseString];
+}
+
+static NSURL *FindMediaItemAssetURLForVideoName(NSString *videoName, NSString **outMatchedTitle) {
+    if (!videoName || videoName.length == 0) return nil;
+    EnsureMediaPlayerLoaded();
+
+    Class queryClass = objc_getClass("MPMediaQuery");
+    if (!queryClass) {
+        PhotosHelperLog(@"MPMediaQuery class unavailable inside Videos.app");
+        return nil;
+    }
+
+    NSString *titleProp = MediaPlayerStringSymbol("MPMediaItemPropertyTitle", @"title");
+    NSString *assetUrlProp = MediaPlayerStringSymbol("MPMediaItemPropertyAssetURL", @"assetURL");
+    NSString *pidProp = MediaPlayerStringSymbol("MPMediaItemPropertyPersistentID", @"persistentID");
+
+    SEL valueForPropSel = NSSelectorFromString(@"valueForProperty:");
+    SEL itemsSel = NSSelectorFromString(@"items");
+
+    NSString *targetStripped = NormalizeVideoTitleKey(videoName);
+    NSString *targetRaw = [[[videoName lastPathComponent] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+
+    NSMutableArray *queries = [NSMutableArray array];
+    SEL moviesSel = NSSelectorFromString(@"moviesQuery");
+    if ([queryClass respondsToSelector:moviesSel]) {
+        id q = ((id (*)(id, SEL))[queryClass methodForSelector:moviesSel])(queryClass, moviesSel);
+        if (q) [queries addObject:q];
+    }
+    SEL tvSel = NSSelectorFromString(@"tvShowsQuery");
+    if ([queryClass respondsToSelector:tvSel]) {
+        id q = ((id (*)(id, SEL))[queryClass methodForSelector:tvSel])(queryClass, tvSel);
+        if (q) [queries addObject:q];
+    }
+    SEL mvSel = NSSelectorFromString(@"musicVideosQuery");
+    if ([queryClass respondsToSelector:mvSel]) {
+        id q = ((id (*)(id, SEL))[queryClass methodForSelector:mvSel])(queryClass, mvSel);
+        if (q) [queries addObject:q];
+    }
+    id allQuery = [[queryClass alloc] init];
+    if (allQuery) [queries addObject:allQuery];
+
+    NSURL *bestUrl = nil;
+    NSString *bestTitle = nil;
+    int bestRank = 0; // 3=exact stripped/raw, 2=prefix/contains, 1=fallback latest movie
+    unsigned long long bestPid = 0;
+
+    for (NSUInteger qi = 0; qi < queries.count; qi++) {
+        id query = queries[qi];
+        if (![query respondsToSelector:itemsSel]) continue;
+        NSArray *items = ((id (*)(id, SEL))[query methodForSelector:itemsSel])(query, itemsSel);
+        if (![items isKindOfClass:[NSArray class]]) continue;
+
+        for (id item in items) {
+            if (![item respondsToSelector:valueForPropSel]) continue;
+            id urlVal = ((id (*)(id, SEL, id))[item methodForSelector:valueForPropSel])(item, valueForPropSel, assetUrlProp);
+            if (![urlVal isKindOfClass:[NSURL class]]) continue;
+            id titleVal = ((id (*)(id, SEL, id))[item methodForSelector:valueForPropSel])(item, valueForPropSel, titleProp);
+            NSString *title = [titleVal isKindOfClass:[NSString class]] ? (NSString *)titleVal : @"";
+            NSString *itemLower = [[title stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+            NSString *itemStripped = NormalizeVideoTitleKey(title);
+
+            int rank = 0;
+            if ((targetStripped.length > 0 && ([itemLower isEqualToString:targetStripped] || [itemStripped isEqualToString:targetStripped])) ||
+                (targetRaw.length > 0 && [itemLower isEqualToString:targetRaw])) {
+                rank = 3;
+            } else if (targetStripped.length > 0 &&
+                       ([itemLower rangeOfString:targetStripped].location != NSNotFound ||
+                        [targetStripped rangeOfString:itemLower].location != NSNotFound)) {
+                rank = 2;
+            }
+            if (rank == 0) continue;
+
+            id pidVal = ((id (*)(id, SEL, id))[item methodForSelector:valueForPropSel])(item, valueForPropSel, pidProp);
+            unsigned long long pid = [pidVal respondsToSelector:@selector(unsignedLongLongValue)]
+                ? [pidVal unsignedLongLongValue]
+                : 0;
+
+            if (rank > bestRank || (rank == bestRank && pid >= bestPid)) {
+                bestRank = rank;
+                bestPid = pid;
+                bestUrl = (NSURL *)urlVal;
+                bestTitle = title;
+            }
+        }
+        if (bestRank == 3) break;
+    }
+
+    if (outMatchedTitle) {
+        *outMatchedTitle = bestTitle ?: @"";
+    }
+    return bestUrl;
+}
+
+static id FindTopmostViewController(id rootVC) {
+    id current = rootVC;
+    SEL presentedSel = NSSelectorFromString(@"presentedViewController");
+    SEL beingDismissedSel = NSSelectorFromString(@"isBeingDismissed");
+    for (int depth = 0; depth < 12 && current; depth++) {
+        if (![current respondsToSelector:presentedSel]) break;
+        id next = ((id (*)(id, SEL))[current methodForSelector:presentedSel])(current, presentedSel);
+        if (!next) break;
+        if ([next respondsToSelector:beingDismissedSel]) {
+            BOOL dismissing = ((BOOL (*)(id, SEL))[next methodForSelector:beingDismissedSel])(next, beingDismissedSel);
+            if (dismissing) break;
+        }
+        current = next;
+    }
+    return current;
+}
+
+static void SelectMoviesTabInVideosApp(id rootVC) {
+    SEL vcsSel = NSSelectorFromString(@"viewControllers");
+    SEL setSelIdxSel = NSSelectorFromString(@"setSelectedIndex:");
+    id tabVC = FindChildControllerMatching(rootVC, ^BOOL(id c) {
+        return [c respondsToSelector:setSelIdxSel] && [c respondsToSelector:vcsSel];
+    });
+    if (!tabVC) return;
+
+    NSArray *tabs = ((id (*)(id, SEL))[tabVC methodForSelector:vcsSel])(tabVC, vcsSel);
+    if (![tabs isKindOfClass:[NSArray class]] || tabs.count == 0) return;
+
+    NSUInteger chosen = 0;
+    SEL titleSel = NSSelectorFromString(@"title");
+    SEL tabItemSel = NSSelectorFromString(@"tabBarItem");
+    for (NSUInteger i = 0; i < tabs.count; i++) {
+        id tab = tabs[i];
+        NSString *t = @"";
+        if ([tab respondsToSelector:tabItemSel]) {
+            id item = ((id (*)(id, SEL))[tab methodForSelector:tabItemSel])(tab, tabItemSel);
+            if (item && [item respondsToSelector:titleSel]) {
+                id tv = ((id (*)(id, SEL))[item methodForSelector:titleSel])(item, titleSel);
+                if ([tv isKindOfClass:[NSString class]]) t = (NSString *)tv;
+            }
+        }
+        if (t.length == 0 && [tab respondsToSelector:titleSel]) {
+            id tv = ((id (*)(id, SEL))[tab methodForSelector:titleSel])(tab, titleSel);
+            if ([tv isKindOfClass:[NSString class]]) t = (NSString *)tv;
+        }
+        NSString *clsName = NSStringFromClass([tab class]) ?: @"";
+        if ([t rangeOfString:@"电影"].location != NSNotFound ||
+            [t rangeOfString:@"影片"].location != NSNotFound ||
+            [[t lowercaseString] rangeOfString:@"movie"].location != NSNotFound ||
+            [[clsName lowercaseString] rangeOfString:@"movie"].location != NSNotFound) {
+            chosen = i;
+            break;
+        }
+    }
+    ((void (*)(id, SEL, NSUInteger))[tabVC methodForSelector:setSelIdxSel])(tabVC, setSelIdxSel, chosen);
+}
+
+static BOOL PresentVideoPlaybackAttempt(NSString *videoName) {
+    if (!videoName || videoName.length == 0) return NO;
+    EnsureMediaPlayerLoaded();
+
+    NSString *matchedTitle = nil;
+    NSURL *assetURL = FindMediaItemAssetURLForVideoName(videoName, &matchedTitle);
+    if (!assetURL) {
+        PhotosHelperLog([NSString stringWithFormat:@"Deep-link video not indexed in MediaLibrary yet: '%@'", videoName]);
+        return NO;
+    }
+
+    id rootVC = FindKeyWindowRootViewController();
+    if (!rootVC) {
+        PhotosHelperLog(@"Videos.app rootViewController unavailable yet");
+        return NO;
+    }
+
+    SelectMoviesTabInVideosApp(rootVC);
+
+    Class mpvcClass = objc_getClass("MPMoviePlayerViewController");
+    if (!mpvcClass) {
+        PhotosHelperLog(@"MPMoviePlayerViewController class unavailable");
+        return NO;
+    }
+
+    id hostVC = FindTopmostViewController(rootVC);
+    if (!hostVC) return NO;
+
+    // If an older MPMoviePlayerViewController is currently presented, dismiss it first
+    if ([hostVC isKindOfClass:mpvcClass]) {
+        SEL presentingSel = NSSelectorFromString(@"presentingViewController");
+        SEL dismissSel = NSSelectorFromString(@"dismissViewControllerAnimated:completion:");
+        id parentVC = [hostVC respondsToSelector:presentingSel]
+            ? ((id (*)(id, SEL))[hostVC methodForSelector:presentingSel])(hostVC, presentingSel)
+            : nil;
+        if (parentVC && [parentVC respondsToSelector:dismissSel]) {
+            ((void (*)(id, SEL, BOOL, id))[parentVC methodForSelector:dismissSel])(parentVC, dismissSel, NO, nil);
+            hostVC = parentVC;
+        }
+    }
+
+    SEL initUrlSel = NSSelectorFromString(@"initWithContentURL:");
+    if (![mpvcClass instancesRespondToSelector:initUrlSel]) {
+        return NO;
+    }
+    id playerVC = ((id (*)(id, SEL, id))[mpvcClass instanceMethodForSelector:initUrlSel])(
+        [mpvcClass alloc], initUrlSel, assetURL);
+    if (!playerVC) return NO;
+
+    SEL moviePlayerSel = NSSelectorFromString(@"moviePlayer");
+    id moviePlayer = [playerVC respondsToSelector:moviePlayerSel]
+        ? ((id (*)(id, SEL))[playerVC methodForSelector:moviePlayerSel])(playerVC, moviePlayerSel)
+        : nil;
+    if (moviePlayer) {
+        SEL prepareSel = NSSelectorFromString(@"prepareToPlay");
+        if ([moviePlayer respondsToSelector:prepareSel]) {
+            ((void (*)(id, SEL))[moviePlayer methodForSelector:prepareSel])(moviePlayer, prepareSel);
+        }
+    }
+
+    SEL presentMovieSel = NSSelectorFromString(@"presentMoviePlayerViewControllerAnimated:");
+    SEL presentVCSel = NSSelectorFromString(@"presentViewController:animated:completion:");
+    if ([hostVC respondsToSelector:presentMovieSel]) {
+        ((void (*)(id, SEL, id))[hostVC methodForSelector:presentMovieSel])(hostVC, presentMovieSel, playerVC);
+    } else if ([hostVC respondsToSelector:presentVCSel]) {
+        ((void (*)(id, SEL, id, BOOL, id))[hostVC methodForSelector:presentVCSel])(hostVC, presentVCSel, playerVC, YES, nil);
+    } else {
+        PhotosHelperLog(@"Videos.app hostVC cannot present playerVC");
+        return NO;
+    }
+
+    if (moviePlayer) {
+        SEL playSel = NSSelectorFromString(@"play");
+        if ([moviePlayer respondsToSelector:playSel]) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                ((void (*)(id, SEL))[moviePlayer methodForSelector:playSel])(moviePlayer, playSel);
+            });
+        }
+    }
+
+    PhotosHelperLog([NSString stringWithFormat:@"Deep-linked Videos.app player -> title='%@' url=%@",
+                     matchedTitle ?: videoName, assetURL.absoluteString ?: @""]);
+    return YES;
+}
+
+static void SchedulePendingVideoPlayback(void) {
+    NSString *target = gPendingTargetVideoName;
+    if (!target || target.length == 0) return;
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!gPendingTargetVideoName || ![gPendingTargetVideoName isEqualToString:target]) return;
+        if (PresentVideoPlaybackAttempt(target)) {
+            gPendingTargetVideoName = nil;
+            return;
+        }
+        double delays[3] = { 0.45, 1.25, 2.6 };
+        for (int i = 0; i < 3; i++) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[i] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (!gPendingTargetVideoName || ![gPendingTargetVideoName isEqualToString:target]) return;
+                if (PresentVideoPlaybackAttempt(target)) {
+                    gPendingTargetVideoName = nil;
+                }
+            });
+        }
+    });
+}
+
+static void CheckPendingVideosDeepLinkFromIPC(void) {
+    NSDictionary *pending = ConsumePendingDeepLinkForApp(@"videos");
+    if (!pending) return;
+    NSString *video = [pending[@"video"] isKindOfClass:[NSString class]] ? pending[@"video"] : @"";
+    video = [video stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (video.length == 0) return;
+
+    gPendingTargetVideoName = [video copy];
+    PhotosHelperLog([NSString stringWithFormat:@"Consumed IPC deep-link for Videos file '%@'", gPendingTargetVideoName]);
+    SchedulePendingVideoPlayback();
+}
+
+static BOOL HandleVideosDeepLinkURL(id urlObj) {
+    if (!urlObj || ![urlObj isKindOfClass:[NSURL class]]) return NO;
+    NSURL *url = (NSURL *)urlObj;
+    NSString *scheme = [url.scheme lowercaseString] ?: @"";
+    if (![scheme isEqualToString:@"videos"] && ![scheme isEqualToString:@"com.apple.videos"]) return NO;
+
+    NSString *videoName = ParseQueryParam(url.query ?: @"", @"transferVideo");
+    videoName = [videoName stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (videoName.length == 0) return NO;
+
+    ClearPendingDeepLinkForApp(@"videos");
+    gPendingTargetVideoName = [videoName copy];
+    PhotosHelperLog([NSString stringWithFormat:@"Received URL deep-link for Videos file '%@'", gPendingTargetVideoName]);
+    SchedulePendingVideoPlayback();
+    return YES;
+}
+
+static BOOL hook_VideosApp_openURLSourceAnnotation(id self, SEL _cmd, id app, id url, id sourceApp, id annotation) {
+    if (HandleVideosDeepLinkURL(url)) {
+        return YES;
+    }
+    return orig_VideosApp_openURLSourceAnnotation
+        ? orig_VideosApp_openURLSourceAnnotation(self, _cmd, app, url, sourceApp, annotation)
+        : NO;
+}
+
+static BOOL hook_VideosApp_handleOpenURL(id self, SEL _cmd, id app, id url) {
+    if (HandleVideosDeepLinkURL(url)) {
+        return YES;
+    }
+    return orig_VideosApp_handleOpenURL
+        ? orig_VideosApp_handleOpenURL(self, _cmd, app, url)
+        : NO;
+}
+
+static BOOL hook_VideosApp_didFinishLaunchingWithOptions(id self, SEL _cmd, id app, id launchOptions) {
+    BOOL res = orig_VideosApp_didFinishLaunchingWithOptions
+        ? orig_VideosApp_didFinishLaunchingWithOptions(self, _cmd, app, launchOptions)
+        : YES;
+    BOOL handledUrl = NO;
+    if ([launchOptions isKindOfClass:[NSDictionary class]]) {
+        id launchUrl = ((NSDictionary *)launchOptions)[@"UIApplicationLaunchOptionsURLKey"];
+        if (launchUrl) {
+            handledUrl = HandleVideosDeepLinkURL(launchUrl);
+        }
+    }
+    if (!handledUrl) {
+        CheckPendingVideosDeepLinkFromIPC();
+    }
+    return res;
+}
+
+static void hook_VideosApp_applicationOpenURL(id self, SEL _cmd, id url) {
+    if (HandleVideosDeepLinkURL(url)) {
+        return;
+    }
+    if (orig_VideosApp_applicationOpenURL) {
+        orig_VideosApp_applicationOpenURL(self, _cmd, url);
+    }
+}
+
+static void hook_VideosApp_didBecomeActive(id self, SEL _cmd, id app) {
+    if (orig_VideosApp_didBecomeActive) {
+        orig_VideosApp_didBecomeActive(self, _cmd, app);
+    }
+    CheckPendingVideosDeepLinkFromIPC();
+    if (gPendingTargetVideoName && gPendingTargetVideoName.length > 0) {
+        SchedulePendingVideoPlayback();
+    }
+}
+
+static void InstallVideosAppDeepLinkHooks(void) {
+    NSArray *candidateClasses = @[@"VideosApplication", @"VideosAppDelegate", @"VideoApplication", @"VideosRootViewController"];
+    NSMutableSet *hooked = [NSMutableSet set];
+
+    SEL openUrlSel = NSSelectorFromString(@"application:openURL:sourceApplication:annotation:");
+    SEL handleUrlSel = NSSelectorFromString(@"application:handleOpenURL:");
+    SEL finishLaunchSel = NSSelectorFromString(@"application:didFinishLaunchingWithOptions:");
+    SEL appOpenUrlSel = NSSelectorFromString(@"applicationOpenURL:");
+    SEL activeSel = NSSelectorFromString(@"applicationDidBecomeActive:");
+
+    for (NSString *clsName in candidateClasses) {
+        Class cls = objc_getClass([clsName UTF8String]);
+        if (!cls || [hooked containsObject:NSStringFromClass(cls)]) continue;
+        [hooked addObject:NSStringFromClass(cls)];
+
+        if (class_getInstanceMethod(cls, openUrlSel) && !orig_VideosApp_openURLSourceAnnotation) {
+            MSHookMessageEx(cls, openUrlSel, (IMP)hook_VideosApp_openURLSourceAnnotation, (IMP *)&orig_VideosApp_openURLSourceAnnotation);
+        }
+        if (class_getInstanceMethod(cls, handleUrlSel) && !orig_VideosApp_handleOpenURL) {
+            MSHookMessageEx(cls, handleUrlSel, (IMP)hook_VideosApp_handleOpenURL, (IMP *)&orig_VideosApp_handleOpenURL);
+        }
+        if (class_getInstanceMethod(cls, finishLaunchSel) && !orig_VideosApp_didFinishLaunchingWithOptions) {
+            MSHookMessageEx(cls, finishLaunchSel, (IMP)hook_VideosApp_didFinishLaunchingWithOptions, (IMP *)&orig_VideosApp_didFinishLaunchingWithOptions);
+        }
+        if (class_getInstanceMethod(cls, appOpenUrlSel) && !orig_VideosApp_applicationOpenURL) {
+            MSHookMessageEx(cls, appOpenUrlSel, (IMP)hook_VideosApp_applicationOpenURL, (IMP *)&orig_VideosApp_applicationOpenURL);
+        }
+        if (class_getInstanceMethod(cls, activeSel) && !orig_VideosApp_didBecomeActive) {
+            MSHookMessageEx(cls, activeSel, (IMP)hook_VideosApp_didBecomeActive, (IMP *)&orig_VideosApp_didBecomeActive);
+        }
+    }
+
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserverForName:@"UIApplicationDidFinishLaunchingNotification"
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *note) {
+        id launchUrl = [note.userInfo isKindOfClass:[NSDictionary class]]
+            ? note.userInfo[@"UIApplicationLaunchOptionsURLKey"]
+            : nil;
+        if (!HandleVideosDeepLinkURL(launchUrl)) {
+            CheckPendingVideosDeepLinkFromIPC();
+        }
+    }];
+    [nc addObserverForName:@"UIApplicationDidBecomeActiveNotification"
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *note) {
+        (void)note;
+        CheckPendingVideosDeepLinkFromIPC();
+        if (gPendingTargetVideoName && gPendingTargetVideoName.length > 0) {
+            SchedulePendingVideoPlayback();
+        }
+    }];
+
+    notify_register_dispatch(kNotifyVideosOpen, &gVideosOpenWatchToken, dispatch_get_main_queue(), ^(int token) {
+        (void)token;
+        CheckPendingVideosDeepLinkFromIPC();
+    });
+
+    PhotosHelperLog(@"Installed Videos.app deep-link playback hooks");
 }
 
 __attribute__((constructor))
@@ -1598,6 +2144,12 @@ static void TransferPhotosInit(void) {
     if ([procName isEqualToString:@"MobileSlideShow"] || [bundleId isEqualToString:@"com.apple.mobileslideshow"]) {
         gHelperTag = @"PhotosDeepLink";
         InstallPhotosAppDeepLinkHooks();
+        return;
+    }
+
+    if ([procName isEqualToString:@"Videos"] || [bundleId isEqualToString:@"com.apple.videos"]) {
+        gHelperTag = @"VideosDeepLink";
+        InstallVideosAppDeepLinkHooks();
         return;
     }
 }

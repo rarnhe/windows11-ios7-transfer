@@ -95,8 +95,8 @@ windows11-ios7-transfer/
 │       ├── main.m              #   1. Transfer.app：桌面无界面图标壳（攻城/破城双态图标资源）
 │       ├── tweak/Tweak.m       #   2. TransferToggle.dylib：SpringBoard 零闪屏点击拦截、原地换图标与直开 Safari
 │       ├── daemon/main.m       #   3. transferd：无 UIKit 后台守护进程（Keep-Alive 流式 HTTP、ImageIO 缩略图缓存、串行 JSC、FIFO 入库）
-│       ├── photos/TransferPhotos.m # 4. TransferPhotos.dylib：assetsd 独立同步相簿事务与照片 App 深链跳转
-│       └── bulletin/TransferBulletinDataProvider.m # 5. TransferBulletin.bundle：通知中心持久通知与点击跳转
+│       ├── photos/TransferPhotos.m # 4. TransferPhotos.dylib：assetsd 独立同步相簿事务、照片 App 相簿深链与视频 App 定向播放
+│       └── bulletin/TransferBulletinDataProvider.m # 5. TransferBulletin.bundle：原生「照片/视频」双 Section 持久通知与 defaultAction 跳转
 └── tests/                      # 架构约束校验、Node 读写集成测试、生命周期测试与 iOS 7/WSH 双沙箱端到端测试
 ```
 
@@ -118,11 +118,12 @@ windows11-ios7-transfer/
 |  - Transfer.app + TransferToggle.dylib:                                 |
 |      拦截图标点击（零黑屏过渡） -> 原地切换 攻城(关) / 破城(开) 双态图标   |
 |      翻转 notifyd 64 位开关状态 -> 开启时直接打开 Safari 127.0.0.1:8787  |
-|  - TransferBulletin.bundle (BBDataProvider):                            |
-|      接收守护进程 IPC -> 写入可留存通知中心的持久通知 -> 点击深链打开相簿 |
+|  - TransferBulletin.bundle (双原生 BBDataProvider):                     |
+|      以系统「照片」(com.apple.mobileslideshow) 与「视频」(com.apple.videos)|
+|      身份发出原生图标持久通知，绑定 defaultAction 直达对应相簿或指定影片   |
 +------------------------------------+------------------------------------+
                                      | Darwin Notification (<notify.h>)
-                                     | + 原子 plist 文件载荷
+                                     | + notify_queue/*.plist 队列载荷
                                      v
 +-------------------------------------------------------------------------+
 |                 LaunchDaemon (/usr/local/bin/transferd)                 |
@@ -138,16 +139,18 @@ windows11-ios7-transfer/
 |                                      以“影片/电影”归类进入“视频”App       |
 +------------------------------------+------------------------------------+
                                      | /var/mobile/Media/PhotoData/TransferIPC
-                                     | + com.local.transfer.photos.req/resp
+                                     | + com.local.transfer.{photos.*,videos.open}
                                      v
 +-------------------------------------------------------------------------+
-|             assetsd & MobileSlideShow (TransferPhotos.dylib)            |
+|        assetsd & MobileSlideShow & Videos (TransferPhotos.dylib)        |
 |  - assetsd 进程内 CoreData 主线程事务:                                   |
 |      创建/复用独立同步相簿 (kind=1550) -> 资产重分类 savedAssetType=0    |
 |      从相机胶卷 (savedPhotosAlbum / kind=1000) 双向关系彻底摘除          |
 |      支持 127.0.0.1 与局域网双端彻底删除独立同步相簿及其底层资产          |
 |  - MobileSlideShow 进程内 Hook:                                         |
-|      解析 photos-redirect://?transferAlbum=... 自动定位并推入对应独立相簿 |
+|      解析 photos-redirect://?transferAlbum=... 自动打开对应独立相簿/胶卷  |
+|  - Videos 进程内 Hook (动态加载 MediaPlayer，零静态 UIKit 链接):          |
+|      消费 deeplink.plist / videos://?transferVideo=... 检索影片并定向播放 |
 +-------------------------------------------------------------------------+
 ```
 
@@ -233,8 +236,8 @@ dpkg -i /var/mobile/com.local.transfer_1.0.0_iphoneos-arm.deb
   - **本地断点续看**：基于 `localStorage` 自动记录最后浏览的图片名称，下次进入目录时顶部弹出「继续浏览」快捷横幅并在对应缩略图打标，一键定位续看。
   - **沉浸式线框灯箱与居中胶片条**：打开图片默认页面内全屏；点击图片正中呼出/收起浮动上下栏（上栏左侧 `<` 返回、居中 `当前/总数` 计数、右上角统一无边框黑白线框风格的 **信息 / 下载 / 直接删除** 图标；下栏为全宽缩略图胶片条，当前页始终居中且加宽突出）；点击画面左/右侧直接翻到上一张/下一张。
 - **高速分流上传与 iOS 7 媒体库精准落位**：
-  - **上传照片 / 视频**：单张图片写入 iOS 7「照片」App；单独上传的视频（`MP4` / `MOV`）以 `SSDownloadKindMovie`（`feature-movie`，“影片/电影”）写入 iOS 7「视频」App，不会被「音乐」App 误识别为音乐视频。
-  - **上传文件夹与实时入库进度**：发往 Windows 时原样还原目录树；发往 iOS 7 时网络极速传完后前端自动轮询 `/api/import-status`，实时显示 **「正在写入照片库 X/N」**，在「照片」App 自动创建同名**独立同步相簿**（内部包含的图片与视频一并归入该相簿，**不混入“相机胶卷”**），全部入库完成后发送可留存通知中心的「`xxx相簿已上传`」持久通知，点击通知直接打开「照片」App 对应独立相簿。
+  - **上传照片 / 视频**：单张图片写入 iOS 7「照片」App，完成后由系统 **「照片」App（`com.apple.mobileslideshow`）** 发出原生图标持久通知，点击直达相机胶卷；单独上传的视频（`MP4` / `MOV`）以 `SSDownloadKindMovie`（`feature-movie`，“影片/电影”）写入 iOS 7「视频」App（不会被「音乐」App 误识别为音乐视频），完成后由系统 **「视频」App（`com.apple.videos`）** 发出原生图标持久通知，点击自动拉起「视频」App 并直接播放对应影片。
+  - **上传文件夹与实时入库进度**：发往 Windows 时原样还原目录树；发往 iOS 7 时网络极速传完后前端自动轮询 `/api/import-status`，实时显示 **「正在写入照片库 X/N」**，在「照片」App 自动创建同名**独立同步相簿**（内部包含的图片与视频一并归入该相簿，**不混入“相机胶卷”**），全部入库完成后由系统 **「照片」App** 发出可留存通知中心的「`xxx相簿已上传`」原生通知，点击通知直接打开「照片」App 对应独立相簿。
 
 ---
 
@@ -313,11 +316,11 @@ dpkg -i /var/mobile/com.local.transfer_1.0.0_iphoneos-arm.deb
 | 守护进程二进制 | `/usr/local/bin/transferd` | `/usr/local/bin/myappd` | `src/native/daemon/Makefile`、`src/native/com.local.transferd.plist`、`src/native/main.m`、`src/native/tweak/Tweak.m`、`script/package-ios.sh` |
 | LaunchDaemon 标识与配置 | `com.local.transferd` / `com.local.transferd.plist` | `com.local.myappd` / `com.local.myappd.plist` | `src/native/com.local.transferd.plist`、`src/native/daemon/main.m`（`__info_plist`）、`script/package-ios.sh` |
 | 桌面开关 App 与包名 | `/Applications/Transfer.app` / `com.local.transfer` | `/Applications/MyApp.app` / `com.local.myapp` | `src/native/Makefile`、`src/native/Resources/Info.plist`、`src/native/tweak/Tweak.m`、`script/package-ios.sh`（`DEBIAN/control`） |
-| 数据与脚本目录 | `/var/mobile/Library/Transfer/`（含 `main.js`、`cache/`、`inbox/`、`daemon.log`） | `/var/mobile/Library/MyApp/` | `src/native/daemon/main.m`、`src/native/main.m`、`src/native/tweak/Tweak.m`、`src/native/bulletin/TransferBulletinDataProvider.m`、`src/adapter/cocoa-fs.ts`、`script/package-ios.sh` |
-| Darwin 通知与状态通道 | `com.local.transfer.{toggle,start,stop,state,tweak,notify,bbplugin,photos.*}` | `com.local.myapp.{toggle,start,stop,state,...}` | `src/native/daemon/main.m`、`src/native/main.m`、`src/native/tweak/Tweak.m`、`src/native/bulletin/TransferBulletinDataProvider.m`、`src/native/photos/TransferPhotos.m` |
+| 数据与脚本目录 | `/var/mobile/Library/Transfer/`（含 `main.js`、`cache/`、`inbox/`、`notify_queue/`、`daemon.log`） | `/var/mobile/Library/MyApp/` | `src/native/daemon/main.m`、`src/native/main.m`、`src/native/tweak/Tweak.m`、`src/native/bulletin/TransferBulletinDataProvider.m`、`src/adapter/cocoa-fs.ts`、`script/package-ios.sh` |
+| Darwin 通知与状态通道 | `com.local.transfer.{toggle,start,stop,state,tweak,notify,bbplugin,photos.*,videos.open}` | `com.local.myapp.{toggle,start,stop,state,...}` | `src/native/daemon/main.m`、`src/native/main.m`、`src/native/tweak/Tweak.m`、`src/native/bulletin/TransferBulletinDataProvider.m`、`src/native/photos/TransferPhotos.m` |
 | GCD 队列、电源断言与错误域 | `com.local.transfer.{queue,media.import.fifo,push}` / `com.local.transferd.{keepalive,media}` | `com.local.myapp.queue` / `com.local.myappd.*` | `src/native/daemon/main.m` |
 | TCC 隐私授权 Client ID | `com.local.transferd` | `com.local.myappd` | `src/native/daemon/main.m`（`CFBundleIdentifier`）、`script/package-ios.sh`（`TCC.db` 预授权 SQL） |
-| 系统插件文件名与 Section ID | `TransferToggle.dylib`、`TransferPhotos.dylib`、`TransferBulletin.bundle`（`com.local.transfer.bulletin`） | `MyAppToggle.dylib`、`MyAppBulletin.bundle`（`com.local.myapp.bulletin`） | `src/native/tweak/`、`src/native/photos/`、`src/native/bulletin/`、`script/package-ios.sh` |
+| 系统插件文件名与 Section ID | `TransferToggle.dylib`、`TransferPhotos.dylib`、`TransferBulletin.bundle`（复用系统 `com.apple.mobileslideshow` / `com.apple.videos`） | `MyAppToggle.dylib`、`MyAppBulletin.bundle`（独立 `com.local.myapp.bulletin` 或对应系统 App） | `src/native/tweak/`、`src/native/photos/`、`src/native/bulletin/`、`script/package-ios.sh` |
 | 跨沙盒 IPC 目录与日志 | `/var/mobile/Media/PhotoData/TransferIPC`（`photos.log`） | `/var/mobile/Media/<目标沙盒目录>/MyAppIPC` | `src/native/daemon/main.m`、`src/native/photos/TransferPhotos.m`、`script/package-ios.sh` |
 | 监听端口与环境变量 | `8787` / `TRANSFER_DATA_DIR` | 独立端口（如 `8788`）/ `MYAPP_DATA_DIR` | `src/native/daemon/main.m`、`src/native/main.m`、`src/native/tweak/Tweak.m`、`src/host/ios7.ts` |
 

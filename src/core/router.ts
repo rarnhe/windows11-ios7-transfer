@@ -35,7 +35,7 @@ export interface SimpleRouterOptions {
   deleteItem?: (item: SharedItem) => boolean;
   listSyncedAlbums?: () => SyncedAlbumDTO[];
   deleteSyncedAlbum?: (id: string, name: string) => DeleteSyncedAlbumResult;
-  notifyUploadComplete?: (title: string, message: string, album?: string) => boolean;
+  notifyUploadComplete?: (title: string, message: string, album?: string, target?: string, video?: string) => boolean;
   resolveThumbnail?: (item: SharedItem) => { filePath: string; mime: string } | null;
   albumTemplate: string;
 }
@@ -241,12 +241,19 @@ export function createSimpleShareRouter(opts: SimpleRouterOptions): (req: ShareR
             bodyText: ''
           };
         }
-        var notifyTitle = parseQueryParam(queryStr, 'title') || '上传完成';
+        var notifyTitle = parseQueryParam(queryStr, 'title');
         var notifyMsg = parseQueryParam(queryStr, 'message');
         var notifyAlbum = parseQueryParam(queryStr, 'album');
+        var notifyTarget = parseQueryParam(queryStr, 'target');
+        var notifyVideo = parseQueryParam(queryStr, 'video');
+        if (!notifyTitle) {
+          notifyTitle = notifyTarget === 'videos' ? '视频' : '照片';
+        }
         var notified = false;
         try {
-          notified = Boolean(opts.notifyUploadComplete(notifyTitle, notifyMsg, notifyAlbum));
+          notified = Boolean(
+            opts.notifyUploadComplete(notifyTitle, notifyMsg, notifyAlbum, notifyTarget, notifyVideo)
+          );
         } catch (_err) {
           notified = false;
         }

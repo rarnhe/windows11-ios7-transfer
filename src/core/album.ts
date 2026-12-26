@@ -86,8 +86,8 @@ export function startShareSession(deps: ShareSessionDeps, opts: ShareSessionOpti
         }
       : undefined,
     notifyUploadComplete: deps.catalog.notifyUploadComplete
-      ? function (title: string, message: string, album?: string) {
-          return deps.catalog.notifyUploadComplete!(title, message, album);
+      ? function (title: string, message: string, album?: string, target?: string, video?: string) {
+          return deps.catalog.notifyUploadComplete!(title, message, album, target, video);
         }
       : undefined,
     resolveThumbnail: deps.catalog.resolveThumbnail

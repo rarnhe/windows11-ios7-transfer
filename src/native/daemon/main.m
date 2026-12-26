@@ -78,6 +78,10 @@ static NSString *NotifyPlistPath(void) {
     return [BaseDir() stringByAppendingPathComponent:@".notify.plist"];
 }
 
+static NSString *NotifyQueueDir(void) {
+    return [BaseDir() stringByAppendingPathComponent:@"notify_queue"];
+}
+
 typedef SInt32 (*JscCFUserNotificationDisplayNoticeFn)(
     CFTimeInterval timeout,
     CFOptionFlags flags,
@@ -167,6 +171,7 @@ static void EnsureMediaDirs(void) {
     [fm createDirectoryAtPath:InboxDir() withIntermediateDirectories:YES attributes:nil error:nil];
     [fm createDirectoryAtPath:VideoQueueDir() withIntermediateDirectories:YES attributes:nil error:nil];
     [fm createDirectoryAtPath:ThumbCacheDir() withIntermediateDirectories:YES attributes:nil error:nil];
+    [fm createDirectoryAtPath:NotifyQueueDir() withIntermediateDirectories:YES attributes:nil error:nil];
     CleanupOldFilesInDir(InboxDir(), 1800.0);
     CleanupOldFilesInDir(VideoQueueDir(), 1800.0);
 }
@@ -176,9 +181,11 @@ static void CleanupStartupMediaDirs(void) {
     [fm createDirectoryAtPath:InboxDir() withIntermediateDirectories:YES attributes:nil error:nil];
     [fm createDirectoryAtPath:VideoQueueDir() withIntermediateDirectories:YES attributes:nil error:nil];
     [fm createDirectoryAtPath:ThumbCacheDir() withIntermediateDirectories:YES attributes:nil error:nil];
+    [fm createDirectoryAtPath:NotifyQueueDir() withIntermediateDirectories:YES attributes:nil error:nil];
     // On fresh daemon launch, no active upload or queued import references inbox/ files.
     CleanupOldFilesInDir(InboxDir(), 0.0);
     CleanupOldFilesInDir(VideoQueueDir(), 1800.0);
+    CleanupOldFilesInDir(NotifyQueueDir(), 300.0);
     CleanupOldFilesInDir(ThumbCacheDir(), 7.0 * 86400.0);
 }
 
@@ -2046,26 +2053,55 @@ static NSString *ParseQueryParam(NSString *query, NSString *key) {
 
 static BOOL IsSpringBoardTweakActive(void);
 
-static BOOL TriggerSystemUploadNotification(NSString *title, NSString *message, NSString *album) {
-    NSString *safeTitle = (title && title.length > 0) ? title : @"上传完成";
-    NSString *safeMsg = (message && message.length > 0) ? message : @"";
+static BOOL TriggerSystemUploadNotification(NSString *target, NSString *title, NSString *message, NSString *album, NSString *video) {
+    NSString *cleanTarget = target ? [[target stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString] : @"";
     NSString *safeAlbum = album ? [album stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+    NSString *safeVideo = video ? [video stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+
+    if ([cleanTarget isEqualToString:@"videos"] || [cleanTarget isEqualToString:@"video"]) {
+        cleanTarget = @"videos";
+    } else if ([cleanTarget isEqualToString:@"photos"] || [cleanTarget isEqualToString:@"photo"]) {
+        cleanTarget = @"photos";
+    } else if (safeVideo.length > 0 && safeAlbum.length == 0) {
+        cleanTarget = @"videos";
+    } else {
+        cleanTarget = @"photos";
+    }
+
+    NSString *defaultTitle = [cleanTarget isEqualToString:@"videos"] ? @"视频" : @"照片";
+    NSString *safeTitle = (title && title.length > 0) ? title : defaultTitle;
+    NSString *safeMsg = (message && message.length > 0) ? message : @"";
     if (safeMsg.length == 0) return NO;
 
-    AppendLog([NSString stringWithFormat:@"Upload complete notification: %@ - %@ (album='%@')", safeTitle, safeMsg, safeAlbum]);
+    AppendLog([NSString stringWithFormat:@"Upload complete notification: target=%@ title=%@ msg=%@ (album='%@' video='%@')",
+               cleanTarget, safeTitle, safeMsg, safeAlbum, safeVideo]);
     if (IsBulletinPluginActive() || IsSpringBoardTweakActive()) {
         EnsureBaseDir();
+        NSString *queueDir = NotifyQueueDir();
+        [[NSFileManager defaultManager] createDirectoryAtPath:queueDir
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:nil];
+        NSTimeInterval nowSec = [[NSDate date] timeIntervalSince1970];
+        static volatile int64_t sNotifySeq = 0;
+        long long seq = (long long)__sync_add_and_fetch(&sNotifySeq, 1);
         NSDictionary *payload = @{
+            @"target": cleanTarget,
             @"title": safeTitle,
             @"message": safeMsg,
             @"album": safeAlbum,
-            @"ts": @([[NSDate date] timeIntervalSince1970])
+            @"video": safeVideo,
+            @"ts": @(nowSec)
         };
-        if ([payload writeToFile:NotifyPlistPath() atomically:YES]) {
+        NSString *fileName = [NSString stringWithFormat:@"notify_%013lld_%04lld.plist",
+                              (long long)(nowSec * 1000.0), seq];
+        NSString *queuedPath = [queueDir stringByAppendingPathComponent:fileName];
+        if ([payload writeToFile:queuedPath atomically:YES] ||
+            [payload writeToFile:NotifyPlistPath() atomically:YES]) {
             notify_post("com.local.transfer.notify");
             return YES;
         }
-        AppendLog(@"Failed to write .notify.plist; falling back to CFUserNotificationDisplayNotice");
+        AppendLog(@"Failed to enqueue notification plist; falling back to CFUserNotificationDisplayNotice");
     }
     ShowFallbackSystemNotice(safeTitle, safeMsg);
     return YES;
@@ -2570,11 +2606,11 @@ static int ConnectTcpHostPort(NSString *host, int port) {
                albumName, (long)finalDone, (long)finalFailed, (long)totalCount, wasCancelled ? @"YES" : @"NO"]);
 
     if (!wasCancelled && totalCount > 0) {
-        NSString *nTitle = (finalFailed > 0) ? @"相簿上传结束（有失败项）" : @"上传完成";
+        NSString *nTitle = @"照片";
         NSString *nBody = (finalFailed > 0)
             ? [NSString stringWithFormat:@"「%@」：成功 %ld 个，失败 %ld 个（共 %ld 个）", albumName, (long)finalDone, (long)finalFailed, (long)totalCount]
             : [NSString stringWithFormat:@"%@相簿已上传", albumName];
-        TriggerSystemUploadNotification(nTitle, nBody, albumName);
+        TriggerSystemUploadNotification(@"photos", nTitle, nBody, albumName, @"");
     }
 }
 
@@ -4150,17 +4186,21 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
         return DeleteSyncedPhotoFolderSync(albumId, albumName);
     };
 
-    ctx[@"__ios7NotifyUploadComplete"] = ^BOOL(JSValue *titleVal, JSValue *msgVal, JSValue *albumVal) {
-        NSString *title = (titleVal && !titleVal.isUndefined && !titleVal.isNull) ? [titleVal toString] : @"上传完成";
+    ctx[@"__ios7NotifyUploadComplete"] = ^BOOL(JSValue *titleVal, JSValue *msgVal, JSValue *albumVal, JSValue *targetVal, JSValue *videoVal) {
+        NSString *title = (titleVal && !titleVal.isUndefined && !titleVal.isNull) ? [titleVal toString] : @"";
         NSString *message = (msgVal && !msgVal.isUndefined && !msgVal.isNull) ? [msgVal toString] : @"";
         NSString *album = (albumVal && !albumVal.isUndefined && !albumVal.isNull) ? [albumVal toString] : @"";
+        NSString *target = (targetVal && !targetVal.isUndefined && !targetVal.isNull) ? [targetVal toString] : @"";
+        NSString *video = (videoVal && !videoVal.isUndefined && !videoVal.isNull) ? [videoVal toString] : @"";
         if (!message || message.length == 0) return NO;
         NSString *titleCopy = [title copy];
         NSString *msgCopy = [message copy];
         NSString *albumCopy = [album copy];
+        NSString *targetCopy = [target copy];
+        NSString *videoCopy = [video copy];
         dispatch_async(MediaImportSerialQueue(), ^{
             @autoreleasepool {
-                TriggerSystemUploadNotification(titleCopy, msgCopy, albumCopy);
+                TriggerSystemUploadNotification(targetCopy, titleCopy, msgCopy, albumCopy, videoCopy);
             }
         });
         return YES;

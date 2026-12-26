@@ -55,7 +55,13 @@ declare function __ios7EnqueueMediaImport(
 declare function __ios7CreatePhotoAlbum(albumName: string): NativeIos7MediaResult;
 declare function __ios7ListSyncedAlbums(): SyncedAlbumDTO[];
 declare function __ios7DeleteSyncedAlbum(albumId: string, albumName: string): DeleteSyncedAlbumResult;
-declare function __ios7NotifyUploadComplete(title: string, message: string, album?: string): boolean;
+declare function __ios7NotifyUploadComplete(
+  title: string,
+  message: string,
+  album?: string,
+  target?: string,
+  video?: string
+): boolean;
 declare function __ios7GetThumbnail(filePath: string, maxPixelSize: number): string;
 
 var stagedSeq = 0;
@@ -439,9 +445,25 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
     return Boolean(__ios7DeleteFile(item.full));
   }
 
-  function notifyComplete(titleText: string, message: string, album?: string): boolean {
+  function notifyComplete(
+    titleText: string,
+    message: string,
+    album?: string,
+    target?: string,
+    video?: string
+  ): boolean {
     if (typeof __ios7NotifyUploadComplete !== 'function') return false;
-    return Boolean(__ios7NotifyUploadComplete(String(titleText || '上传完成'), String(message || ''), String(album || '')));
+    var safeTarget = String(target || '');
+    var defaultTitle = safeTarget === 'videos' ? '视频' : '照片';
+    return Boolean(
+      __ios7NotifyUploadComplete(
+        String(titleText || defaultTitle),
+        String(message || ''),
+        String(album || ''),
+        safeTarget,
+        String(video || '')
+      )
+    );
   }
 
   function listSyncedAlbums(): SyncedAlbumDTO[] {

@@ -100,7 +100,7 @@ export interface CatalogPort {
   deleteItem?(item: SharedItem): boolean;
   listSyncedAlbums?(): SyncedAlbumDTO[];
   deleteSyncedAlbum?(id: string, name: string): DeleteSyncedAlbumResult;
-  notifyUploadComplete?(title: string, message: string, album?: string): boolean;
+  notifyUploadComplete?(title: string, message: string, album?: string, target?: string, video?: string): boolean;
 }
 
 export interface PhotoSource {

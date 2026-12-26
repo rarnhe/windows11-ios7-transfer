@@ -217,7 +217,7 @@ function testIos7MediaLibraryRouting(sampleDir: string): void {
     const photosCalls: Array<{ path: string; album: string; isVideo: boolean; bytes: Buffer }> = [];
     const videosCalls: Array<{ path: string; fileName: string; album: string; bytes: Buffer }> = [];
     const albumCalls: string[] = [];
-    const notifyCalls: Array<{ title: string; message: string; album: string }> = [];
+    const notifyCalls: Array<{ title: string; message: string; album: string; target: string; video: string }> = [];
     let rejectPhotosVideo = false;
     let syncedAlbumsStore = [
       { id: 'sync-uuid-1', name: '京都旅行', count: 3 },
@@ -285,8 +285,14 @@ function testIos7MediaLibraryRouting(sampleDir: string): void {
         const [removed] = syncedAlbumsStore.splice(idx, 1);
         return { ok: true, name: removed.name, deletedAssets: removed.count, deletedFiles: removed.count };
       },
-      __ios7NotifyUploadComplete: (title: string, message: string, album?: string) => {
-        notifyCalls.push({ title, message, album: album || '' });
+      __ios7NotifyUploadComplete: (title: string, message: string, album?: string, target?: string, video?: string) => {
+        notifyCalls.push({
+          title,
+          message,
+          album: album || '',
+          target: target || '',
+          video: video || ''
+        });
         return true;
       },
       __ios7HttpStart: (port: number, handler: (req: any) => any) => {
@@ -439,19 +445,34 @@ function testIos7MediaLibraryRouting(sampleDir: string): void {
     assert(fs.existsSync(path.join(sampleDir, '旅行2026')));
     assert.deepEqual(albumCalls, ['旅行2026']);
 
-    // 7. POST /api/upload-done invokes native iOS 7 system notification bridge with album metadata
-    const notifyRes = httpHandler!({
+    // 7. POST /api/upload-done invokes native iOS 7 system notification bridge for Photos (album) and Videos (video)
+    const notifyPhotosRes = httpHandler!({
       method: 'POST',
-      url: `/api/upload-done?title=${encodeURIComponent('上传完成')}&message=${encodeURIComponent('旅行2026相簿已上传')}&album=${encodeURIComponent('旅行2026')}`,
+      url: `/api/upload-done?title=${encodeURIComponent('照片')}&message=${encodeURIComponent('旅行2026相簿已上传')}&album=${encodeURIComponent('旅行2026')}&target=photos`,
       path: '/api/upload-done',
-      query: `title=${encodeURIComponent('上传完成')}&message=${encodeURIComponent('旅行2026相簿已上传')}&album=${encodeURIComponent('旅行2026')}`,
+      query: `title=${encodeURIComponent('照片')}&message=${encodeURIComponent('旅行2026相簿已上传')}&album=${encodeURIComponent('旅行2026')}&target=photos`,
       headers: {},
       bodyText: '',
       remoteAddress: '192.168.1.10'
     });
-    assert.equal(notifyRes.status, 200);
-    assert.deepEqual(JSON.parse(notifyRes.bodyText), { ok: true, notified: true });
-    assert.deepEqual(notifyCalls, [{ title: '上传完成', message: '旅行2026相簿已上传', album: '旅行2026' }]);
+    assert.equal(notifyPhotosRes.status, 200);
+    assert.deepEqual(JSON.parse(notifyPhotosRes.bodyText), { ok: true, notified: true });
+
+    const notifyVideosRes = httpHandler!({
+      method: 'POST',
+      url: `/api/upload-done?title=${encodeURIComponent('视频')}&message=${encodeURIComponent('demo 已导入视频')}&target=videos&video=${encodeURIComponent('demo.mp4')}`,
+      path: '/api/upload-done',
+      query: `title=${encodeURIComponent('视频')}&message=${encodeURIComponent('demo 已导入视频')}&target=videos&video=${encodeURIComponent('demo.mp4')}`,
+      headers: {},
+      bodyText: '',
+      remoteAddress: '192.168.1.10'
+    });
+    assert.equal(notifyVideosRes.status, 200);
+    assert.deepEqual(JSON.parse(notifyVideosRes.bodyText), { ok: true, notified: true });
+    assert.deepEqual(notifyCalls, [
+      { title: '照片', message: '旅行2026相簿已上传', album: '旅行2026', target: 'photos', video: '' },
+      { title: '视频', message: 'demo 已导入视频', album: '', target: 'videos', video: 'demo.mp4' }
+    ]);
 
     // 8. Independent synced photo folders: list & delete accessible from BOTH 127.0.0.1 and LAN 192.168.1.10
     const listLoop = httpHandler!({

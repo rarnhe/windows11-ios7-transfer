@@ -4,20 +4,29 @@
 #import <BulletinBoard/BBDataProvider.h>
 #include <notify.h>
 #include <dlfcn.h>
+#include <dirent.h>
 #include <objc/runtime.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
-static NSString *const kTransferSectionID = @"com.local.transfer.bulletin";
+static NSString *const kPhotosSectionID = @"com.apple.mobileslideshow";
+static NSString *const kVideosSectionID = @"com.apple.videos";
+
 static NSString *const kBaseDirPath = @"/var/mobile/Library/Transfer";
-static NSString *const kNotifyPlistPath = @"/var/mobile/Library/Transfer/.notify.plist";
-static NSString *const kBulletinsStorePath = @"/var/mobile/Library/Transfer/.bulletins.plist";
+static NSString *const kNotifyQueueDirPath = @"/var/mobile/Library/Transfer/notify_queue";
+static NSString *const kLegacyNotifyPlistPath = @"/var/mobile/Library/Transfer/.notify.plist";
+static NSString *const kPhotosBulletinsStorePath = @"/var/mobile/Library/Transfer/.bulletins_photos.plist";
+static NSString *const kVideosBulletinsStorePath = @"/var/mobile/Library/Transfer/.bulletins_videos.plist";
 static NSString *const kDaemonLogPath = @"/var/mobile/Library/Transfer/daemon.log";
+static NSString *const kDeepLinkIpcDirPath = @"/var/mobile/Media/PhotoData/TransferIPC";
+static NSString *const kDeepLinkPlistPath = @"/var/mobile/Media/PhotoData/TransferIPC/deeplink.plist";
+static NSString *const kFallbackDeepLinkPlistPath = @"/var/mobile/Library/Transfer/deeplink.plist";
+
 static const char *kNotifyUploadComplete = "com.local.transfer.notify";
 static const char *kNotifyBBPluginActive = "com.local.transfer.bbplugin";
-static NSString *const kLocalhostUrl = @"http://127.0.0.1:8787/";
+static const char *kNotifyVideosOpen = "com.local.transfer.videos.open";
 static const NSUInteger kMaxStoredBulletins = 20;
 static const off_t kMaxLogBytes = 2 * 1024 * 1024;
 
@@ -70,74 +79,337 @@ static NSString *PercentEncodeQueryValue(NSString *val) {
     return out;
 }
 
-static NSURL *BuildNotificationLaunchURL(NSString *album, NSString *message) {
+static void WritePendingDeepLink(NSString *appTarget, NSString *album, NSString *video) {
+    NSString *cleanApp = [appTarget isEqualToString:@"videos"] ? @"videos" : @"photos";
     NSString *cleanAlbum = album ? [album stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
-    if (cleanAlbum.length > 0) {
-        NSString *urlStr = [NSString stringWithFormat:@"photos-redirect://?transferAlbum=%@", PercentEncodeQueryValue(cleanAlbum)];
-        NSURL *u = [NSURL URLWithString:urlStr];
-        if (u) return u;
+    NSString *cleanVideo = video ? [video stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+    NSDictionary *info = @{
+        @"app": cleanApp,
+        @"album": cleanAlbum,
+        @"video": cleanVideo,
+        @"ts": @([[NSDate date] timeIntervalSince1970])
+    };
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:kDeepLinkIpcDirPath withIntermediateDirectories:YES attributes:nil error:nil];
+    [info writeToFile:kDeepLinkPlistPath atomically:YES];
+    [fm createDirectoryAtPath:kBaseDirPath withIntermediateDirectories:YES attributes:nil error:nil];
+    [info writeToFile:kFallbackDeepLinkPlistPath atomically:YES];
+    if ([cleanApp isEqualToString:@"videos"]) {
+        notify_post(kNotifyVideosOpen);
     }
-    if (message && ([message rangeOfString:@"照片"].location != NSNotFound ||
-                    [message rangeOfString:@"相簿"].location != NSNotFound)) {
-        NSURL *u = [NSURL URLWithString:@"photos-redirect://"];
-        if (u) return u;
-    }
-    return [NSURL URLWithString:kLocalhostUrl];
+    BBPluginLog([NSString stringWithFormat:@"Wrote pending deep-link app=%@ album='%@' video='%@'",
+                 cleanApp, cleanAlbum, cleanVideo]);
 }
 
-@interface TransferBulletinDataProvider : NSObject <BBDataProvider>
+static NSString *ResolveTargetApp(NSDictionary *rec) {
+    NSString *rawTarget = [rec[@"target"] isKindOfClass:[NSString class]] ? [(NSString *)rec[@"target"] lowercaseString] : @"";
+    if ([rawTarget isEqualToString:@"videos"] || [rawTarget isEqualToString:@"video"]) {
+        return @"videos";
+    }
+    if ([rawTarget isEqualToString:@"photos"] || [rawTarget isEqualToString:@"photo"]) {
+        return @"photos";
+    }
+    NSString *video = [rec[@"video"] isKindOfClass:[NSString class]] ? rec[@"video"] : @"";
+    if (video.length > 0) {
+        return @"videos";
+    }
+    NSString *album = [rec[@"album"] isKindOfClass:[NSString class]] ? rec[@"album"] : @"";
+    if (album.length > 0) {
+        return @"photos";
+    }
+    NSString *message = [rec[@"message"] isKindOfClass:[NSString class]] ? rec[@"message"] : @"";
+    if ([message rangeOfString:@"视频"].location != NSNotFound || [message rangeOfString:@"影片"].location != NSNotFound) {
+        return @"videos";
+    }
+    return @"photos";
+}
+
+static BOOL CanOpenVideosURLScheme(void) {
+    NSURL *probe = [NSURL URLWithString:@"videos://"];
+    if (!probe) return NO;
+    UIApplication *app = [UIApplication sharedApplication];
+    return (app && [app canOpenURL:probe]);
+}
+
+static NSData *LoadNativeAppIconPNGData(NSString *bundleID) {
+    if (!bundleID || bundleID.length == 0) return nil;
+
+    SEL iconSel = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
+    if ([UIImage respondsToSelector:iconSel]) {
+        CGFloat scale = [UIScreen mainScreen] ? [UIScreen mainScreen].scale : 2.0;
+        if (scale < 1.0) scale = 2.0;
+        int formats[3] = { 0, 1, 2 };
+        for (int i = 0; i < 3; i++) {
+            UIImage *img = ((UIImage *(*)(id, SEL, id, int, CGFloat))[UIImage methodForSelector:iconSel])(
+                [UIImage class], iconSel, bundleID, formats[i], scale);
+            if (img) {
+                NSData *png = UIImagePNGRepresentation(img);
+                if (png && png.length > 0) {
+                    return png;
+                }
+            }
+        }
+    }
+
+    NSArray *fallbackPaths = [bundleID isEqualToString:kVideosSectionID]
+        ? @[
+            @"/Applications/Videos.app/Icon-Small-40@2x.png",
+            @"/Applications/Videos.app/Icon-Small-40.png",
+            @"/Applications/Videos.app/icon@2x.png",
+            @"/Applications/Videos.app/icon.png"
+        ]
+        : @[
+            @"/Applications/MobileSlideShow.app/Icon-Small-40@2x.png",
+            @"/Applications/MobileSlideShow.app/Icon-Small-40.png",
+            @"/Applications/MobileSlideShow.app/Photos@2x.png",
+            @"/Applications/MobileSlideShow.app/Photos.png"
+        ];
+    for (NSString *p in fallbackPaths) {
+        if ([[NSFileManager defaultManager] fileExistsAtPath:p]) {
+            NSData *data = [NSData dataWithContentsOfFile:p];
+            if (data && data.length > 0) return data;
+        }
+    }
+    return nil;
+}
+
+static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSString *video) {
+    EnsureBulletinBoardLoaded();
+    Class actionClass = objc_getClass("BBAction");
+    if (!actionClass) return nil;
+
+    NSString *cleanApp = [targetApp isEqualToString:@"videos"] ? @"videos" : @"photos";
+    NSString *cleanAlbum = album ? [album stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+    NSString *cleanVideo = video ? [video stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+
+    SEL actionUrlBlockSel = NSSelectorFromString(@"actionWithLaunchURL:callblock:");
+    SEL actionUrlSel = NSSelectorFromString(@"actionWithLaunchURL:");
+    SEL actionBundleBlockSel = NSSelectorFromString(@"actionWithLaunchBundleID:callblock:");
+    SEL actionBundleSel = NSSelectorFromString(@"actionWithLaunchBundleID:");
+    SEL actionFactorySel = NSSelectorFromString(@"action");
+
+    if ([cleanApp isEqualToString:@"videos"]) {
+        NSString *videoCopy = [cleanVideo copy];
+        void (^tapBlock)(void) = ^{
+            WritePendingDeepLink(@"videos", @"", videoCopy);
+        };
+
+        if (CanOpenVideosURLScheme()) {
+            NSString *urlStr = (cleanVideo.length > 0)
+                ? [NSString stringWithFormat:@"videos://?transferVideo=%@", PercentEncodeQueryValue(cleanVideo)]
+                : @"videos://";
+            NSURL *launchUrl = [NSURL URLWithString:urlStr];
+            if (launchUrl) {
+                if ([actionClass respondsToSelector:actionUrlBlockSel]) {
+                    return ((id (*)(id, SEL, id, id))[actionClass methodForSelector:actionUrlBlockSel])(
+                        actionClass, actionUrlBlockSel, launchUrl, tapBlock);
+                }
+                if ([actionClass respondsToSelector:actionUrlSel]) {
+                    return ((id (*)(id, SEL, id))[actionClass methodForSelector:actionUrlSel])(
+                        actionClass, actionUrlSel, launchUrl);
+                }
+            }
+        }
+
+        if ([actionClass respondsToSelector:actionBundleBlockSel]) {
+            return ((id (*)(id, SEL, id, id))[actionClass methodForSelector:actionBundleBlockSel])(
+                actionClass, actionBundleBlockSel, kVideosSectionID, tapBlock);
+        }
+        if ([actionClass respondsToSelector:actionBundleSel]) {
+            return ((id (*)(id, SEL, id))[actionClass methodForSelector:actionBundleSel])(
+                actionClass, actionBundleSel, kVideosSectionID);
+        }
+    } else {
+        NSString *albumTarget = (cleanAlbum.length > 0) ? cleanAlbum : @"__camera_roll__";
+        NSString *albumCopy = [albumTarget copy];
+        void (^tapBlock)(void) = ^{
+            WritePendingDeepLink(@"photos", albumCopy, @"");
+        };
+        NSString *urlStr = [NSString stringWithFormat:@"photos-redirect://?transferAlbum=%@", PercentEncodeQueryValue(albumTarget)];
+        NSURL *launchUrl = [NSURL URLWithString:urlStr] ?: [NSURL URLWithString:@"photos-redirect://"];
+        if (launchUrl) {
+            if ([actionClass respondsToSelector:actionUrlBlockSel]) {
+                return ((id (*)(id, SEL, id, id))[actionClass methodForSelector:actionUrlBlockSel])(
+                    actionClass, actionUrlBlockSel, launchUrl, tapBlock);
+            }
+            if ([actionClass respondsToSelector:actionUrlSel]) {
+                return ((id (*)(id, SEL, id))[actionClass methodForSelector:actionUrlSel])(
+                    actionClass, actionUrlSel, launchUrl);
+            }
+        }
+        if ([actionClass respondsToSelector:actionBundleBlockSel]) {
+            return ((id (*)(id, SEL, id, id))[actionClass methodForSelector:actionBundleBlockSel])(
+                actionClass, actionBundleBlockSel, kPhotosSectionID, tapBlock);
+        }
+    }
+
+    if ([actionClass respondsToSelector:actionFactorySel]) {
+        return ((id (*)(id, SEL))[actionClass methodForSelector:actionFactorySel])(actionClass, actionFactorySel);
+    }
+    return nil;
+}
+
+@class TransferPhotosBulletinProvider;
+@class TransferVideosBulletinProvider;
+
+@interface TransferAppBulletinProvider : NSObject <BBDataProvider>
+@property (nonatomic, copy) NSString *appSectionID;
+@property (nonatomic, copy) NSString *appDisplayName;
+@property (nonatomic, copy) NSString *targetKind;
+@property (nonatomic, copy) NSString *storePath;
 @property (nonatomic, strong) NSLock *recordsLock;
 @property (nonatomic, strong) NSMutableArray *records;
-@property (nonatomic, assign) int notifyWatchToken;
-@property (nonatomic, assign) int activeStateToken;
+- (instancetype)initWithSectionID:(NSString *)secID displayName:(NSString *)disp targetKind:(NSString *)target storePath:(NSString *)path;
+- (void)publishRecord:(NSDictionary *)rec;
 @end
 
-@implementation TransferBulletinDataProvider
+@interface TransferPhotosBulletinProvider : TransferAppBulletinProvider
++ (instancetype)sharedProvider;
+@end
+
+@interface TransferVideosBulletinProvider : TransferAppBulletinProvider
++ (instancetype)sharedProvider;
+@end
+
+@interface TransferBulletinDispatcher : NSObject
+@property (nonatomic, assign) int notifyWatchToken;
+@property (nonatomic, assign) int activeStateToken;
++ (instancetype)sharedDispatcher;
+- (void)startIfNeeded;
+- (void)drainIncomingNotifications;
+@end
+
+@implementation TransferBulletinDispatcher
+
++ (instancetype)sharedDispatcher {
+    static TransferBulletinDispatcher *inst = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        inst = [[TransferBulletinDispatcher alloc] init];
+    });
+    return inst;
+}
 
 - (instancetype)init {
     self = [super init];
     if (self) {
-        EnsureBulletinBoardLoaded();
-        _recordsLock = [[NSLock alloc] init];
-        _records = [[NSMutableArray alloc] init];
         _notifyWatchToken = NOTIFY_TOKEN_INVALID;
         _activeStateToken = NOTIFY_TOKEN_INVALID;
+    }
+    return self;
+}
 
-        [self loadRecords];
-
+- (void)startIfNeeded {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
         if (notify_register_check(kNotifyBBPluginActive, &_activeStateToken) == NOTIFY_STATUS_OK) {
             notify_set_state(_activeStateToken, 1);
             notify_post(kNotifyBBPluginActive);
         }
 
-        __weak TransferBulletinDataProvider *weakSelf = self;
+        __weak TransferBulletinDispatcher *weakSelf = self;
         notify_register_dispatch(kNotifyUploadComplete, &_notifyWatchToken, dispatch_get_main_queue(), ^(int token) {
             (void)token;
-            TransferBulletinDataProvider *strongSelf = weakSelf;
+            TransferBulletinDispatcher *strongSelf = weakSelf;
             if (strongSelf) {
-                [strongSelf handleIncomingUploadNotification];
+                [strongSelf drainIncomingNotifications];
             }
         });
+        BBPluginLog(@"TransferBulletinDispatcher started (sections=com.apple.mobileslideshow, com.apple.videos)");
+    });
+}
 
-        BBPluginLog(@"initialized");
+- (void)dispatchPayload:(NSDictionary *)payload {
+    if (!payload || ![payload isKindOfClass:[NSDictionary class]]) return;
+
+    NSString *message = [payload[@"message"] isKindOfClass:[NSString class]] ? payload[@"message"] : @"";
+    if (message.length == 0) return;
+
+    NSString *targetApp = ResolveTargetApp(payload);
+    BOOL isVideos = [targetApp isEqualToString:@"videos"];
+    NSString *defaultTitle = isVideos ? @"视频" : @"照片";
+    NSString *title = [payload[@"title"] isKindOfClass:[NSString class]] ? payload[@"title"] : defaultTitle;
+    if (title.length == 0 || [title isEqualToString:@"上传完成"] || [title isEqualToString:@"Transfer"]) {
+        title = defaultTitle;
+    }
+    NSString *album = [payload[@"album"] isKindOfClass:[NSString class]] ? payload[@"album"] : @"";
+    NSString *video = [payload[@"video"] isKindOfClass:[NSString class]] ? payload[@"video"] : @"";
+    double ts = [payload[@"ts"] respondsToSelector:@selector(doubleValue)]
+        ? [payload[@"ts"] doubleValue]
+        : [[NSDate date] timeIntervalSince1970];
+    NSString *uniqueId = [NSString stringWithFormat:@"com.local.transfer.%@.%llu.%u",
+                          targetApp,
+                          (unsigned long long)(ts * 1000.0),
+                          (unsigned)arc4random()];
+
+    NSDictionary *rec = @{
+        @"id": uniqueId,
+        @"target": targetApp,
+        @"title": title,
+        @"message": message,
+        @"album": album,
+        @"video": video,
+        @"ts": @(ts)
+    };
+
+    if (isVideos) {
+        [[TransferVideosBulletinProvider sharedProvider] publishRecord:rec];
+    } else {
+        [[TransferPhotosBulletinProvider sharedProvider] publishRecord:rec];
+    }
+}
+
+- (void)drainIncomingNotifications {
+    NSMutableArray *files = [NSMutableArray array];
+    DIR *dir = opendir([kNotifyQueueDirPath UTF8String]);
+    if (dir) {
+        struct dirent *ent = NULL;
+        while ((ent = readdir(dir)) != NULL) {
+            if (ent->d_name[0] == '.') continue;
+            NSString *name = [NSString stringWithUTF8String:ent->d_name];
+            if (name && [name hasSuffix:@".plist"]) {
+                [files addObject:[kNotifyQueueDirPath stringByAppendingPathComponent:name]];
+            }
+        }
+        closedir(dir);
+    }
+    [files sortUsingSelector:@selector(compare:)];
+
+    for (NSString *path in files) {
+        NSDictionary *payload = [NSDictionary dictionaryWithContentsOfFile:path];
+        unlink([path UTF8String]);
+        [self dispatchPayload:payload];
+    }
+
+    if ([[NSFileManager defaultManager] fileExistsAtPath:kLegacyNotifyPlistPath]) {
+        NSDictionary *legacyPayload = [NSDictionary dictionaryWithContentsOfFile:kLegacyNotifyPlistPath];
+        unlink([kLegacyNotifyPlistPath UTF8String]);
+        [self dispatchPayload:legacyPayload];
+    }
+}
+
+@end
+
+@implementation TransferAppBulletinProvider
+
+- (instancetype)initWithSectionID:(NSString *)secID displayName:(NSString *)disp targetKind:(NSString *)target storePath:(NSString *)path {
+    self = [super init];
+    if (self) {
+        EnsureBulletinBoardLoaded();
+        _appSectionID = [secID copy];
+        _appDisplayName = [disp copy];
+        _targetKind = [target copy];
+        _storePath = [path copy];
+        _recordsLock = [[NSLock alloc] init];
+        _records = [[NSMutableArray alloc] init];
+        [self loadRecords];
+        [[TransferBulletinDispatcher sharedDispatcher] startIfNeeded];
     }
     return self;
 }
 
-- (void)dealloc {
-    if (_notifyWatchToken != NOTIFY_TOKEN_INVALID) {
-        notify_cancel(_notifyWatchToken);
-        _notifyWatchToken = NOTIFY_TOKEN_INVALID;
-    }
-    if (_activeStateToken != NOTIFY_TOKEN_INVALID) {
-        notify_set_state(_activeStateToken, 0);
-        notify_cancel(_activeStateToken);
-        _activeStateToken = NOTIFY_TOKEN_INVALID;
-    }
-}
-
 - (void)loadRecords {
-    NSArray *saved = [NSArray arrayWithContentsOfFile:kBulletinsStorePath];
+    NSArray *saved = [NSArray arrayWithContentsOfFile:self.storePath];
     [self.recordsLock lock];
     [self.records removeAllObjects];
     if (saved && [saved isKindOfClass:[NSArray class]]) {
@@ -155,15 +427,15 @@ static NSURL *BuildNotificationLaunchURL(NSString *album, NSString *message) {
                               withIntermediateDirectories:YES
                                                attributes:nil
                                                     error:nil];
-    [self.records writeToFile:kBulletinsStorePath atomically:YES];
+    [self.records writeToFile:self.storePath atomically:YES];
 }
 
 - (NSString *)sectionIdentifier {
-    return kTransferSectionID;
+    return self.appSectionID;
 }
 
 - (NSString *)sectionDisplayName {
-    return @"Transfer";
+    return self.appDisplayName;
 }
 
 - (BBSectionIcon *)sectionIcon {
@@ -172,18 +444,7 @@ static NSURL *BuildNotificationLaunchURL(NSString *album, NSString *message) {
     Class variantClass = objc_getClass("BBSectionIconVariant");
     if (!iconClass || !variantClass) return nil;
 
-    NSArray *paths = @[
-        @"/Applications/Transfer.app/Icon-Small-40@2x.png",
-        @"/Applications/Transfer.app/Icon-Small-40.png",
-        @"/Applications/Transfer.app/Icon-76.png"
-    ];
-    NSData *iconData = nil;
-    for (NSString *p in paths) {
-        if ([[NSFileManager defaultManager] fileExistsAtPath:p]) {
-            iconData = [NSData dataWithContentsOfFile:p];
-            if (iconData && iconData.length > 0) break;
-        }
-    }
+    NSData *iconData = LoadNativeAppIconPNGData(self.appSectionID);
     if (!iconData || iconData.length == 0) return nil;
 
     id icon = [[iconClass alloc] init];
@@ -241,10 +502,10 @@ static NSURL *BuildNotificationLaunchURL(NSString *album, NSString *message) {
     SEL setIconSel = NSSelectorFromString(@"setIcon:");
 
     if ([info respondsToSelector:setSectionIDSel]) {
-        ((void (*)(id, SEL, id))[info methodForSelector:setSectionIDSel])(info, setSectionIDSel, kTransferSectionID);
+        ((void (*)(id, SEL, id))[info methodForSelector:setSectionIDSel])(info, setSectionIDSel, self.appSectionID);
     }
     if ([info respondsToSelector:setDisplayNameSel]) {
-        ((void (*)(id, SEL, id))[info methodForSelector:setDisplayNameSel])(info, setDisplayNameSel, @"Transfer");
+        ((void (*)(id, SEL, id))[info methodForSelector:setDisplayNameSel])(info, setDisplayNameSel, self.appDisplayName);
     }
     if ([info respondsToSelector:setShowsNCSel]) {
         ((void (*)(id, SEL, BOOL))[info methodForSelector:setShowsNCSel])(info, setShowsNCSel, YES);
@@ -307,7 +568,6 @@ static NSURL *BuildNotificationLaunchURL(NSString *album, NSString *message) {
 - (id)buildBulletinRequestFromRecord:(NSDictionary *)rec {
     EnsureBulletinBoardLoaded();
     Class reqClass = objc_getClass("BBBulletinRequest");
-    Class actionClass = objc_getClass("BBAction");
     Class soundClass = objc_getClass("BBSound");
     if (!reqClass || !rec) return nil;
 
@@ -316,12 +576,16 @@ static NSURL *BuildNotificationLaunchURL(NSString *album, NSString *message) {
 
     NSString *bid = [rec[@"id"] isKindOfClass:[NSString class]] ? rec[@"id"] : @"";
     if (bid.length == 0) {
-        bid = [NSString stringWithFormat:@"com.local.transfer.%llu.%u",
+        bid = [NSString stringWithFormat:@"com.local.transfer.%@.%llu.%u",
+               self.targetKind,
                (unsigned long long)([[NSDate date] timeIntervalSince1970] * 1000.0),
                (unsigned)arc4random()];
     }
-    NSString *title = [rec[@"title"] isKindOfClass:[NSString class]] ? rec[@"title"] : @"上传完成";
+    NSString *title = [rec[@"title"] isKindOfClass:[NSString class]] ? rec[@"title"] : self.appDisplayName;
+    if (title.length == 0) title = self.appDisplayName;
     NSString *message = [rec[@"message"] isKindOfClass:[NSString class]] ? rec[@"message"] : @"";
+    NSString *album = [rec[@"album"] isKindOfClass:[NSString class]] ? rec[@"album"] : @"";
+    NSString *video = [rec[@"video"] isKindOfClass:[NSString class]] ? rec[@"video"] : @"";
     double ts = [rec[@"ts"] respondsToSelector:@selector(doubleValue)] ? [rec[@"ts"] doubleValue] : [[NSDate date] timeIntervalSince1970];
     NSDate *date = [NSDate dateWithTimeIntervalSince1970:ts];
 
@@ -339,6 +603,7 @@ static NSURL *BuildNotificationLaunchURL(NSString *album, NSString *message) {
     SEL setPidSel = NSSelectorFromString(@"setPublisherBulletinID:");
     SEL setActionSel = NSSelectorFromString(@"setDefaultAction:");
     SEL setSoundSel = NSSelectorFromString(@"setSound:");
+    SEL setContextSel = NSSelectorFromString(@"setContext:");
 
     if ([req respondsToSelector:setTitleSel]) {
         ((void (*)(id, SEL, id))[req methodForSelector:setTitleSel])(req, setTitleSel, title);
@@ -347,10 +612,10 @@ static NSURL *BuildNotificationLaunchURL(NSString *album, NSString *message) {
         ((void (*)(id, SEL, id))[req methodForSelector:setMsgSel])(req, setMsgSel, message);
     }
     if ([req respondsToSelector:setSecIDSel]) {
-        ((void (*)(id, SEL, id))[req methodForSelector:setSecIDSel])(req, setSecIDSel, kTransferSectionID);
+        ((void (*)(id, SEL, id))[req methodForSelector:setSecIDSel])(req, setSecIDSel, self.appSectionID);
     }
     if ([req respondsToSelector:setSecSel]) {
-        ((void (*)(id, SEL, id))[req methodForSelector:setSecSel])(req, setSecSel, kTransferSectionID);
+        ((void (*)(id, SEL, id))[req methodForSelector:setSecSel])(req, setSecSel, self.appSectionID);
     }
     if ([req respondsToSelector:setDateSel]) {
         ((void (*)(id, SEL, id))[req methodForSelector:setDateSel])(req, setDateSel, date);
@@ -370,26 +635,22 @@ static NSURL *BuildNotificationLaunchURL(NSString *album, NSString *message) {
     if ([req respondsToSelector:setClearSel]) {
         ((void (*)(id, SEL, BOOL))[req methodForSelector:setClearSel])(req, setClearSel, YES);
     }
-    // Intentionally do NOT call setBulletinID: so BBServer assigns its canonical bulletinID
     if ([req respondsToSelector:setRidSel]) {
         ((void (*)(id, SEL, id))[req methodForSelector:setRidSel])(req, setRidSel, bid);
     }
     if ([req respondsToSelector:setPidSel]) {
         ((void (*)(id, SEL, id))[req methodForSelector:setPidSel])(req, setPidSel, bid);
     }
-    if (actionClass && [req respondsToSelector:setActionSel]) {
-        id act = nil;
-        SEL actionUrlSel = NSSelectorFromString(@"actionWithLaunchURL:");
-        SEL actionFactorySel = NSSelectorFromString(@"action");
-        if ([actionClass respondsToSelector:actionUrlSel]) {
-            NSString *album = [rec[@"album"] isKindOfClass:[NSString class]] ? rec[@"album"] : @"";
-            NSURL *launchUrl = BuildNotificationLaunchURL(album, message);
-            act = ((id (*)(id, SEL, id))[actionClass methodForSelector:actionUrlSel])(
-                actionClass, actionUrlSel, launchUrl);
-        }
-        if (!act && [actionClass respondsToSelector:actionFactorySel]) {
-            act = ((id (*)(id, SEL))[actionClass methodForSelector:actionFactorySel])(actionClass, actionFactorySel);
-        }
+    if ([req respondsToSelector:setContextSel]) {
+        NSDictionary *ctx = @{
+            @"transferTarget": self.targetKind,
+            @"transferAlbum": album,
+            @"transferVideo": video
+        };
+        ((void (*)(id, SEL, id))[req methodForSelector:setContextSel])(req, setContextSel, ctx);
+    }
+    if ([req respondsToSelector:setActionSel]) {
+        id act = BuildNativeDefaultAction(self.targetKind, album, video);
         if (act) {
             ((void (*)(id, SEL, id))[req methodForSelector:setActionSel])(req, setActionSel, act);
         }
@@ -405,6 +666,46 @@ static NSURL *BuildNotificationLaunchURL(NSString *album, NSString *message) {
     }
 
     return req;
+}
+
+- (void)handleBulletinActionResponse:(BBActionResponse *)actionResponse {
+    id respObj = (id)actionResponse;
+    if (!respObj) return;
+
+    NSString *rid = nil;
+    SEL ridSel = NSSelectorFromString(@"bulletinRecordID");
+    if ([respObj respondsToSelector:ridSel]) {
+        id v = ((id (*)(id, SEL))[respObj methodForSelector:ridSel])(respObj, ridSel);
+        if ([v isKindOfClass:[NSString class]]) rid = v;
+    }
+
+    NSDictionary *matched = nil;
+    [self.recordsLock lock];
+    for (NSDictionary *rec in self.records) {
+        if (rid && [rec[@"id"] isKindOfClass:[NSString class]] && [rec[@"id"] isEqualToString:rid]) {
+            matched = rec;
+            break;
+        }
+    }
+    if (!matched && self.records.count > 0) {
+        matched = self.records[0];
+    }
+    [self.recordsLock unlock];
+
+    if (matched) {
+        NSString *album = [matched[@"album"] isKindOfClass:[NSString class]] ? matched[@"album"] : @"";
+        NSString *video = [matched[@"video"] isKindOfClass:[NSString class]] ? matched[@"video"] : @"";
+        if ([self.targetKind isEqualToString:@"videos"]) {
+            WritePendingDeepLink(@"videos", @"", video);
+        } else {
+            WritePendingDeepLink(@"photos", album.length > 0 ? album : @"__camera_roll__", @"");
+        }
+    }
+}
+
+- (void)handleBulletinActionResponse:(BBActionResponse *)actionResponse withCompletion:(void (^)(BOOL))completion {
+    [self handleBulletinActionResponse:actionResponse];
+    if (completion) completion(YES);
 }
 
 - (NSSet *)bulletinsFilteredBy:(NSUInteger)by count:(NSUInteger)count lastCleared:(NSDate *)lastCleared {
@@ -498,35 +799,11 @@ static NSURL *BuildNotificationLaunchURL(NSString *album, NSString *message) {
 }
 
 - (void)dataProviderDidLoad {
-    BBPluginLog(@"dataProviderDidLoad (section=com.local.transfer.bulletin)");
+    BBPluginLog([NSString stringWithFormat:@"dataProviderDidLoad (section=%@)", self.appSectionID]);
 }
 
-- (void)handleIncomingUploadNotification {
-    NSDictionary *payload = [NSDictionary dictionaryWithContentsOfFile:kNotifyPlistPath];
-    if (!payload || ![payload isKindOfClass:[NSDictionary class]]) {
-        return;
-    }
-    unlink([kNotifyPlistPath UTF8String]);
-
-    NSString *title = [payload[@"title"] isKindOfClass:[NSString class]] ? payload[@"title"] : @"上传完成";
-    if (title.length == 0) title = @"上传完成";
-    NSString *message = [payload[@"message"] isKindOfClass:[NSString class]] ? payload[@"message"] : @"";
-    if (message.length == 0) return;
-    NSString *album = [payload[@"album"] isKindOfClass:[NSString class]] ? payload[@"album"] : @"";
-
-    double ts = [payload[@"ts"] respondsToSelector:@selector(doubleValue)]
-        ? [payload[@"ts"] doubleValue]
-        : [[NSDate date] timeIntervalSince1970];
-    NSString *uniqueId = [NSString stringWithFormat:@"com.local.transfer.%llu.%u",
-                          (unsigned long long)(ts * 1000.0),
-                          (unsigned)arc4random()];
-    NSDictionary *rec = @{
-        @"id": uniqueId,
-        @"title": title,
-        @"message": message,
-        @"album": album,
-        @"ts": @(ts)
-    };
+- (void)publishRecord:(NSDictionary *)rec {
+    if (!rec) return;
 
     [self.recordsLock lock];
     [self.records insertObject:rec atIndex:0];
@@ -538,7 +815,7 @@ static NSURL *BuildNotificationLaunchURL(NSString *album, NSString *message) {
 
     id req = [self buildBulletinRequestFromRecord:rec];
     if (!req) {
-        BBPluginLog(@"Failed to construct BBBulletinRequest");
+        BBPluginLog([NSString stringWithFormat:@"Failed to construct BBBulletinRequest for section=%@", self.appSectionID]);
         return;
     }
 
@@ -546,22 +823,65 @@ static NSURL *BuildNotificationLaunchURL(NSString *album, NSString *message) {
     void *addSym = dlsym(RTLD_DEFAULT, "BBDataProviderAddBulletin");
     if (addSym) {
         ((BBDataProviderAddBulletinFn)addSym)(self, req);
-        BBPluginLog([NSString stringWithFormat:@"Published bulletin via BBDataProviderAddBulletin: %@ - %@", title, message]);
+        BBPluginLog([NSString stringWithFormat:@"Published [%@] bulletin via BBDataProviderAddBulletin: %@ - %@",
+                     self.appSectionID, rec[@"title"], rec[@"message"]]);
         return;
     }
     void *addDestSym = dlsym(RTLD_DEFAULT, "BBDataProviderAddBulletinForDestinations");
     if (addDestSym) {
         ((BBDataProviderAddBulletinForDestinationsFn)addDestSym)(self, req, 15ULL);
-        BBPluginLog([NSString stringWithFormat:@"Published bulletin via BBDataProviderAddBulletinForDestinations: %@ - %@", title, message]);
+        BBPluginLog([NSString stringWithFormat:@"Published [%@] bulletin via BBDataProviderAddBulletinForDestinations: %@ - %@",
+                     self.appSectionID, rec[@"title"], rec[@"message"]]);
         return;
     }
     void *privAddDestSym = dlsym(RTLD_DEFAULT, "_BBDataProviderAddBulletinForDestinations");
     if (privAddDestSym) {
         ((BBDataProviderAddBulletinForDestinationsFn)privAddDestSym)(self, req, 15ULL);
-        BBPluginLog([NSString stringWithFormat:@"Published bulletin via _BBDataProviderAddBulletinForDestinations: %@ - %@", title, message]);
+        BBPluginLog([NSString stringWithFormat:@"Published [%@] bulletin via _BBDataProviderAddBulletinForDestinations: %@ - %@",
+                     self.appSectionID, rec[@"title"], rec[@"message"]]);
         return;
     }
-    BBPluginLog(@"BBDataProviderAddBulletin symbols unavailable");
+    BBPluginLog(@"No BBDataProviderAddBulletin symbol found");
+}
+
+@end
+
+@implementation TransferPhotosBulletinProvider
+
++ (instancetype)sharedProvider {
+    static TransferPhotosBulletinProvider *inst = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        inst = [[TransferPhotosBulletinProvider alloc] initWithSectionID:kPhotosSectionID
+                                                             displayName:@"照片"
+                                                              targetKind:@"photos"
+                                                               storePath:kPhotosBulletinsStorePath];
+    });
+    return inst;
+}
+
+- (instancetype)init {
+    return [TransferPhotosBulletinProvider sharedProvider];
+}
+
+@end
+
+@implementation TransferVideosBulletinProvider
+
++ (instancetype)sharedProvider {
+    static TransferVideosBulletinProvider *inst = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        inst = [[TransferVideosBulletinProvider alloc] initWithSectionID:kVideosSectionID
+                                                             displayName:@"视频"
+                                                              targetKind:@"videos"
+                                                               storePath:kVideosBulletinsStorePath];
+    });
+    return inst;
+}
+
+- (instancetype)init {
+    return [TransferVideosBulletinProvider sharedProvider];
 }
 
 @end

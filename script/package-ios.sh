@@ -242,13 +242,13 @@ chown root:wheel /usr/local/bin/transferd 2>/dev/null || true
 chmod 0755 /usr/local/bin/transferd
 
 echo "[2/7] Installing /var/mobile/Library/Transfer/main.js..."
-mkdir -p /var/mobile/Library/Transfer /var/mobile/Library/Transfer/inbox /var/mobile/Library/Transfer/video_queue /var/mobile/Library/Transfer/cache /var/mobile/Media/PhotoData/TransferIPC
+mkdir -p /var/mobile/Library/Transfer /var/mobile/Library/Transfer/inbox /var/mobile/Library/Transfer/video_queue /var/mobile/Library/Transfer/cache /var/mobile/Library/Transfer/notify_queue /var/mobile/Media/PhotoData/TransferIPC
 cp "$DIR/main.js" /var/mobile/Library/Transfer/main.js
 if [ ! -f /var/mobile/Library/Transfer/.state ]; then
   printf "0" > /var/mobile/Library/Transfer/.state
 fi
 chown -R mobile:mobile /var/mobile/Library/Transfer /var/mobile/Media/PhotoData/TransferIPC 2>/dev/null || true
-chmod 0755 /var/mobile/Library/Transfer /var/mobile/Library/Transfer/inbox /var/mobile/Library/Transfer/video_queue /var/mobile/Library/Transfer/cache /var/mobile/Media/PhotoData/TransferIPC
+chmod 0755 /var/mobile/Library/Transfer /var/mobile/Library/Transfer/inbox /var/mobile/Library/Transfer/video_queue /var/mobile/Library/Transfer/cache /var/mobile/Library/Transfer/notify_queue /var/mobile/Media/PhotoData/TransferIPC
 chmod 0644 /var/mobile/Library/Transfer/main.js /var/mobile/Library/Transfer/.state
 if command -v sqlite3 >/dev/null 2>&1 && [ -f /var/mobile/Library/TCC/TCC.db ]; then
   sqlite3 /var/mobile/Library/TCC/TCC.db \
@@ -299,7 +299,7 @@ chmod 0644 /Library/LaunchDaemons/com.local.transferd.plist
 launchctl unload /Library/LaunchDaemons/com.local.transferd.plist 2>/dev/null || true
 launchctl load -w /Library/LaunchDaemons/com.local.transferd.plist
 
-echo "[7/7] Refreshing icon cache and restarting assetsd / MobileSlideShow / SpringBoard..."
+echo "[7/7] Refreshing icon cache and restarting assetsd / MobileSlideShow / Videos / SpringBoard..."
 if command -v su >/dev/null 2>&1; then
   su mobile -c uicache 2>/dev/null || uicache 2>/dev/null || true
 else
@@ -307,6 +307,7 @@ else
 fi
 killall -9 assetsd 2>/dev/null || true
 killall -9 MobileSlideShow 2>/dev/null || true
+killall -9 Videos 2>/dev/null || true
 killall -9 SpringBoard 2>/dev/null || true
 
 echo "Transfer.app + transferd + TransferToggle + TransferPhotos + TransferBulletin installed successfully."
@@ -414,12 +415,12 @@ launchctl unload /Library/LaunchDaemons/com.local.jscdaemon.plist 2>/dev/null ||
 rm -f /Library/LaunchDaemons/com.local.jscdaemon.plist /usr/local/bin/jsc_daemon
 killall -9 jsc_daemon 2>/dev/null || true
 
-mkdir -p /var/mobile/Library/Transfer /var/mobile/Library/Transfer/inbox /var/mobile/Library/Transfer/video_queue /var/mobile/Library/Transfer/cache /var/mobile/Media/PhotoData/TransferIPC
+mkdir -p /var/mobile/Library/Transfer /var/mobile/Library/Transfer/inbox /var/mobile/Library/Transfer/video_queue /var/mobile/Library/Transfer/cache /var/mobile/Library/Transfer/notify_queue /var/mobile/Media/PhotoData/TransferIPC
 if [ ! -f /var/mobile/Library/Transfer/.state ]; then
   printf "0" > /var/mobile/Library/Transfer/.state
 fi
 chown -R mobile:mobile /var/mobile/Library/Transfer /var/mobile/Media/PhotoData/TransferIPC 2>/dev/null || true
-chmod 0755 /var/mobile/Library/Transfer /var/mobile/Library/Transfer/inbox /var/mobile/Library/Transfer/video_queue /var/mobile/Library/Transfer/cache /var/mobile/Media/PhotoData/TransferIPC
+chmod 0755 /var/mobile/Library/Transfer /var/mobile/Library/Transfer/inbox /var/mobile/Library/Transfer/video_queue /var/mobile/Library/Transfer/cache /var/mobile/Library/Transfer/notify_queue /var/mobile/Media/PhotoData/TransferIPC
 if command -v sqlite3 >/dev/null 2>&1 && [ -f /var/mobile/Library/TCC/TCC.db ]; then
   sqlite3 /var/mobile/Library/TCC/TCC.db \
     "INSERT OR REPLACE INTO access (service, client, client_type, allowed, prompt_count) VALUES ('kTCCServicePhotos', 'com.local.transferd', 0, 1, 1);" \
@@ -450,6 +451,7 @@ launchctl load -w /Library/LaunchDaemons/com.local.transferd.plist 2>/dev/null |
 su mobile -c uicache 2>/dev/null || uicache 2>/dev/null || true
 killall -9 assetsd 2>/dev/null || true
 killall -9 MobileSlideShow 2>/dev/null || true
+killall -9 Videos 2>/dev/null || true
 if [ -z "${CYDIA:-}" ]; then
   killall -9 SpringBoard 2>/dev/null || true
 fi

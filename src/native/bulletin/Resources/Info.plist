@@ -19,6 +19,6 @@
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>NSPrincipalClass</key>
-	<string>TransferBulletinDataProvider</string>
+	<string>TransferPhotosBulletinProvider</string>
 </dict>
 </plist>

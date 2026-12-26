@@ -10,11 +10,13 @@
 		<array>
 			<string>com.apple.assetsd</string>
 			<string>com.apple.mobileslideshow</string>
+			<string>com.apple.videos</string>
 		</array>
 		<key>Executables</key>
 		<array>
 			<string>assetsd</string>
 			<string>MobileSlideShow</string>
+			<string>Videos</string>
 		</array>
 	</dict>
 </dict>
