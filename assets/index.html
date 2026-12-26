@@ -1,0 +1,3816 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>@@TITLE@@</title>
+<style>
+*{-webkit-box-sizing:border-box;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0;min-height:100%}
+body{
+  background:#efeae0;
+  color:#1c2f2b;
+  font:15px/1.55 "Helvetica Neue","Segoe UI","PingFang SC","Heiti SC","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+a{color:inherit;text-decoration:none}
+button,select,input{font:inherit;color:inherit}
+.shell{max-width:1280px;margin:0 auto;padding:18px 4% 40px}
+
+/* Top Tactile Hardware Card */
+.hero{
+  background:#faf8f2;
+  border:1px solid #d5cebe;
+  -webkit-border-radius:16px;
+  border-radius:16px;
+  padding:20px 22px;
+  -webkit-box-shadow:0 6px 20px rgba(45,38,24,0.08),inset 0 1px 0 rgba(255,255,255,0.9);
+  box-shadow:0 6px 20px rgba(45,38,24,0.08),inset 0 1px 0 rgba(255,255,255,0.9);
+}
+.hero.is-dragover{
+  border-color:#1c6b4e;
+  background:#f0f8f3;
+}
+.hero-top{position:relative;padding-left:72px;min-height:58px}
+.switch-emblem{
+  position:absolute;left:0;top:2px;width:56px;height:56px;
+  background:#e7dfc9;
+  background:-webkit-linear-gradient(top,#f0e9d8 0%,#d7cdb3 100%);
+  background:linear-gradient(to bottom,#f0e9d8 0%,#d7cdb3 100%);
+  border:1px solid #bfb396;
+  -webkit-border-radius:13px;
+  border-radius:13px;
+  -webkit-box-shadow:0 3px 8px rgba(48,38,20,0.16),inset 0 1px 0 rgba(255,255,255,0.85);
+  box-shadow:0 3px 8px rgba(48,38,20,0.16),inset 0 1px 0 rgba(255,255,255,0.85);
+}
+.switch-well{
+  position:absolute;top:8px;left:15px;right:15px;bottom:8px;
+  background:#c5bb9c;
+  border:1px solid #a69b7d;
+  -webkit-border-radius:7px;
+  border-radius:7px;
+  -webkit-box-shadow:inset 0 2px 5px rgba(42,33,18,0.45);
+  box-shadow:inset 0 2px 5px rgba(42,33,18,0.45);
+}
+.switch-lever{
+  position:absolute;top:3px;left:3px;right:3px;bottom:7px;
+  background:#f4eee0;
+  background:-webkit-linear-gradient(top,#faf6ec 0%,#e9e1cb 65%,#cfc4a7 100%);
+  background:linear-gradient(to bottom,#faf6ec 0%,#e9e1cb 65%,#cfc4a7 100%);
+  border:1px solid #b1a485;
+  -webkit-border-radius:4px;
+  border-radius:4px;
+  -webkit-box-shadow:0 3px 4px rgba(30,24,12,0.38);
+  box-shadow:0 3px 4px rgba(30,24,12,0.38);
+}
+.switch-led{
+  display:block;width:9px;height:9px;margin:4px auto 0;
+  -webkit-border-radius:50%;border-radius:50%;
+  background:#34d06b;
+  border:1px solid #1a8a43;
+  -webkit-box-shadow:0 0 8px rgba(46,209,105,0.95),inset 0 1px 2px rgba(255,255,255,0.85);
+  box-shadow:0 0 8px rgba(46,209,105,0.95),inset 0 1px 2px rgba(255,255,255,0.85);
+}
+.meta-row{font-size:12px;color:#786246;font-weight:600;letter-spacing:0.5px}
+.status-pill{
+  display:inline-block;padding:2px 8px;margin-right:8px;
+  background:#e3f5ea;color:#176942;border:1px solid #b7e2c7;
+  -webkit-border-radius:99px;border-radius:99px;
+  font-size:11px;letter-spacing:0.5px;vertical-align:middle;
+}
+.status-dot{
+  display:inline-block;width:7px;height:7px;margin-right:5px;
+  -webkit-border-radius:50%;border-radius:50%;
+  background:#28b861;vertical-align:middle;
+  -webkit-box-shadow:0 0 5px rgba(40,184,97,0.8);
+  box-shadow:0 0 5px rgba(40,184,97,0.8);
+}
+.host-tag{display:inline-block;vertical-align:middle}
+h1{
+  margin:5px 0 4px;font-size:26px;line-height:1.25;color:#16332d;
+  font-weight:700;word-break:break-word;
+}
+.stats-line{font-size:13px;color:#5a6761}
+.stats-line strong{color:#173932;font-weight:600}
+
+/* Share URL Copy Bar */
+.share-bar{
+  margin-top:14px;padding:8px 10px;
+  background:#f2eee4;border:1px solid #dcd5c5;
+  -webkit-border-radius:10px;border-radius:10px;
+  overflow:hidden;
+}
+.share-label{
+  display:inline-block;font-size:12px;color:#7c6a52;font-weight:600;
+  margin-right:8px;vertical-align:middle;
+}
+.share-url{
+  display:inline-block;max-width:72%;
+  font-family:"SFMono-Regular",Menlo,Consolas,monospace;
+  font-size:13px;color:#1a4b3f;
+  word-break:break-all;vertical-align:middle;
+}
+.btn-copy{
+  float:right;padding:5px 12px;font-size:12px;font-weight:600;
+  background:#fff;color:#1b4f41;border:1px solid #c7c0b0;
+  -webkit-border-radius:7px;border-radius:7px;cursor:pointer;
+}
+.btn-copy:active{opacity:0.7}
+
+/* Primary Action Bar */
+.actions{margin-top:16px;font-size:0}
+.btn{
+  display:inline-block;vertical-align:middle;
+  margin:0 8px 8px 0;padding:10px 16px;
+  font-size:14px;font-weight:600;line-height:1.25;
+  border:1px solid #c8c1b1;background:#fff;color:#1d3b34;
+  -webkit-border-radius:9px;border-radius:9px;
+  cursor:pointer;-webkit-appearance:none;
+  -webkit-box-shadow:0 1px 2px rgba(0,0,0,0.04);
+  box-shadow:0 1px 2px rgba(0,0,0,0.04);
+}
+.btn:active{opacity:0.75}
+.btn:disabled{opacity:0.45;cursor:default}
+.btn-primary{
+  background:#1c6b4e;
+  background:-webkit-linear-gradient(top,#247f5d 0%,#185c43 100%);
+  background:linear-gradient(to bottom,#247f5d 0%,#185c43 100%);
+  border-color:#134c37;color:#fff;
+  padding:10px 18px;
+  -webkit-box-shadow:0 2px 6px rgba(24,92,67,0.28),inset 0 1px 0 rgba(255,255,255,0.22);
+  box-shadow:0 2px 6px rgba(24,92,67,0.28),inset 0 1px 0 rgba(255,255,255,0.22);
+}
+.btn-upload{
+  background:#225a82;
+  background:-webkit-linear-gradient(top,#2b6e9e 0%,#1c4c6e 100%);
+  background:linear-gradient(to bottom,#2b6e9e 0%,#1c4c6e 100%);
+  border-color:#163d59;color:#fff;
+  padding:10px 18px;
+  -webkit-box-shadow:0 2px 6px rgba(22,61,89,0.25),inset 0 1px 0 rgba(255,255,255,0.22);
+  box-shadow:0 2px 6px rgba(22,61,89,0.25),inset 0 1px 0 rgba(255,255,255,0.22);
+}
+.btn-danger{background:#fff5f4;border-color:#e2b2ac;color:#a8332a}
+.btn-subtle{background:#f5f2ea;border-color:#d2cbb9;color:#3f514b}
+.btn-hidden{display:none}
+
+/* Drop Hint */
+.drop-zone{
+  margin-top:8px;padding:10px 14px;
+  background:#f4f0e6;border:1px dashed #c6beab;
+  -webkit-border-radius:10px;border-radius:10px;
+  font-size:12px;color:#5f6c66;
+}
+.drop-zone.is-active{
+  background:#e5f4ec;border-color:#1c6b4e;color:#14523b;font-weight:600;
+}
+
+/* Sequential Download / Upload Progress Panels */
+.dl-panel{
+  display:none;margin-top:14px;padding:14px 16px;
+  background:#eef7f2;border:1px solid #b8dec8;
+  -webkit-border-radius:12px;border-radius:12px;
+}
+.dl-panel.is-upload{background:#eef4fa;border-color:#b8d0e8}
+.dl-panel.is-open{display:block}
+.dl-panel.is-error{background:#fdf3f1;border-color:#e8c0ba}
+.dl-head{overflow:hidden;margin-bottom:8px}
+.dl-title{font-size:14px;font-weight:700;color:#164b36;word-break:break-all}
+.dl-panel.is-upload .dl-title{color:#174263}
+.dl-panel.is-error .dl-title{color:#9a2f27}
+.dl-counts{font-size:12px;color:#4f665c;margin-top:2px}
+.dl-bar{
+  height:10px;background:#d6e8de;overflow:hidden;
+  -webkit-border-radius:99px;border-radius:99px;
+}
+.dl-panel.is-upload .dl-bar{background:#d4e2f0}
+.dl-bar-fill{
+  height:100%;width:0;
+  background:#1f7e58;
+  background:-webkit-linear-gradient(left,#26986b 0%,#1b6b4d 100%);
+  background:linear-gradient(to right,#26986b 0%,#1b6b4d 100%);
+  -webkit-transition:width 0.2s ease;
+  transition:width 0.2s ease;
+}
+.dl-panel.is-upload .dl-bar-fill{
+  background:#236796;
+  background:-webkit-linear-gradient(left,#2e7fb8 0%,#1e5780 100%);
+  background:linear-gradient(to right,#2e7fb8 0%,#1e5780 100%);
+}
+.dl-foot{margin-top:10px;font-size:0}
+.dl-foot .btn{padding:6px 12px;font-size:13px;margin:0 8px 0 0}
+.dl-note{margin:8px 0 0;font-size:12px;color:#586d63}
+
+/* Filter & View Toolbar */
+.toolbar{
+  margin:18px 0 12px;padding:10px 14px;
+  background:#faf8f2;border:1px solid #dad3c4;
+  -webkit-border-radius:12px;border-radius:12px;
+  overflow:hidden;
+}
+.tabs{display:inline-block;vertical-align:middle;font-size:0}
+.tab{
+  display:inline-block;padding:6px 12px;margin:2px 6px 2px 0;
+  font-size:13px;font-weight:600;color:#4f5f58;
+  background:transparent;border:1px solid transparent;
+  -webkit-border-radius:7px;border-radius:7px;cursor:pointer;
+}
+.tab.is-active{background:#1c6b4e;color:#fff;border-color:#16543d}
+.toolbar-right{float:right;font-size:0}
+.folder-select{
+  display:inline-block;vertical-align:middle;
+  padding:6px 10px;margin:2px 8px 2px 0;max-width:220px;
+  font-size:13px;background:#fff;border:1px solid #c9c2b2;
+  -webkit-border-radius:7px;border-radius:7px;
+}
+.view-toggle{display:inline-block;vertical-align:middle}
+.view-btn{
+  display:inline-block;padding:6px 11px;margin:2px 0;
+  font-size:13px;font-weight:600;color:#4a5a54;
+  background:#f1ede3;border:1px solid #ccc5b5;cursor:pointer;
+}
+.view-btn.first{-webkit-border-radius:7px 0 0 7px;border-radius:7px 0 0 7px;border-right:none}
+.view-btn.last{-webkit-border-radius:0 7px 7px 0;border-radius:0 7px 7px 0}
+.view-btn.is-active{background:#1b3e37;color:#fff;border-color:#1b3e37}
+
+/* Responsive Grid View (iOS 7 Safari safe inline-block grid) */
+.grid{margin:0 -6px;font-size:0}
+.tile-wrap{
+  display:inline-block;vertical-align:top;width:25%;padding:6px;
+}
+.tile-card{
+  background:#faf8f2;border:1px solid #d9d2c3;
+  -webkit-border-radius:10px;border-radius:10px;
+  overflow:hidden;
+  -webkit-box-shadow:0 2px 6px rgba(35,30,20,0.05);
+  box-shadow:0 2px 6px rgba(35,30,20,0.05);
+}
+.tile-media{
+  display:block;width:100%;padding:0;border:none;background:#e4ded1;
+  position:relative;cursor:pointer;text-align:left;line-height:0;font-size:0;
+}
+.tile-ratio{display:block;padding-top:75%;position:relative;overflow:hidden;background:#e4ded1}
+.tile-img{
+  position:absolute;top:0;right:0;bottom:0;left:0;
+  width:100%;height:100%;display:block;
+  background-color:#dfd8c8;
+  background-position:center center;
+  background-repeat:no-repeat;
+  -webkit-background-size:cover;
+  background-size:cover;
+}
+.tile-file-badge{
+  position:absolute;top:0;left:0;right:0;bottom:0;
+  text-align:center;padding-top:26%;
+  background:#ece6d8;
+}
+.ext-pill{
+  display:inline-block;padding:7px 14px;
+  font-size:15px;line-height:normal;font-weight:700;letter-spacing:1px;
+  color:#fff;background:#48665c;
+  -webkit-border-radius:8px;border-radius:8px;
+}
+.ext-pill.is-video{background:#2d5d86}
+.ext-pill.is-archive{background:#8a5b2b}
+.ext-pill.is-doc{background:#5d4e7d}
+.tile-index{
+  position:absolute;top:6px;left:6px;padding:2px 6px;
+  background:rgba(20,32,29,0.65);color:#fff;
+  font-size:11px;line-height:normal;font-weight:600;
+  -webkit-border-radius:5px;border-radius:5px;
+}
+.tile-meta{
+  padding:8px 10px;font-size:12px;border-top:1px solid #e6e0d2;
+  overflow:hidden;
+}
+.tile-name{
+  display:block;font-size:13px;font-weight:600;color:#1b332d;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.tile-sub{margin-top:4px;overflow:hidden;line-height:24px}
+.tile-size{float:left;color:#6f7973;font-family:"SFMono-Regular",Menlo,Consolas,monospace;font-size:11px}
+.tile-btns{float:right}
+.tile-dl{
+  display:inline-block;padding:1px 9px;font-size:12px;font-weight:600;
+  color:#1c6b4e;background:#e6f4ec;border:1px solid #bce0cc;
+  -webkit-border-radius:6px;border-radius:6px;vertical-align:middle;
+}
+.tile-del{
+  display:inline-block;padding:1px 7px;margin-left:4px;font-size:12px;font-weight:600;
+  color:#a8332a;background:#fff5f4;border:1px solid #e5bdb8;
+  -webkit-border-radius:6px;border-radius:6px;cursor:pointer;vertical-align:middle;
+}
+.tile-dl:active,.tile-del:active{opacity:0.7}
+
+/* Detailed File List View */
+.file-list{
+  background:#faf8f2;border:1px solid #d9d2c3;
+  -webkit-border-radius:12px;border-radius:12px;
+  overflow:hidden;
+}
+.file-row{
+  padding:11px 14px;border-bottom:1px solid #e8e2d5;
+  overflow:hidden;
+}
+.file-row:last-child{border-bottom:none}
+.row-left{float:left;width:62%;padding-right:10px}
+.row-badge{
+  display:inline-block;vertical-align:middle;min-width:46px;
+  padding:3px 6px;margin-right:10px;text-align:center;
+  font-size:11px;font-weight:700;color:#fff;background:#48665c;
+  -webkit-border-radius:6px;border-radius:6px;
+}
+.row-badge.is-image{background:#1c6b4e}
+.row-badge.is-video{background:#2d5d86}
+.row-badge.is-archive{background:#8a5b2b}
+.row-info{display:inline-block;vertical-align:middle;max-width:80%}
+.row-name{
+  display:block;font-size:14px;font-weight:600;color:#1a332d;
+  word-break:break-all;
+}
+.row-sub{font-size:12px;color:#6c7670}
+.row-actions{float:right;text-align:right;padding-top:2px}
+.row-btn{
+  display:inline-block;padding:6px 11px;margin-left:6px;
+  font-size:12px;font-weight:600;
+  border:1px solid #c9c2b2;background:#fff;color:#1d3b34;
+  -webkit-border-radius:7px;border-radius:7px;cursor:pointer;
+}
+.row-btn.is-dl{background:#1c6b4e;border-color:#15533c;color:#fff}
+.row-btn.is-del{background:#fff5f4;border-color:#e2b2ac;color:#a8332a}
+
+/* Empty & Load More */
+.empty{
+  padding:46px 20px;text-align:center;color:#6d756f;
+  background:#faf8f2;border:1px dashed #cfc7b5;
+  -webkit-border-radius:12px;border-radius:12px;
+}
+.more-wrap{text-align:center;margin-top:16px}
+.footer{margin-top:22px;text-align:center;font-size:13px;color:#6e766f}
+
+/* Resume Viewing Bar (Plan A localStorage + Mode 1 top quick bar) */
+.resume-bar{
+  display:none;
+  margin-bottom:14px;padding:10px 14px;
+  background:#f3f9f5;border:1px solid #b8d8c6;
+  -webkit-border-radius:11px;border-radius:11px;
+  overflow:hidden;
+}
+.resume-bar.is-visible{display:block}
+.resume-info{
+  float:left;max-width:68%;padding:4px 0;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  font-size:13px;color:#1d3b34;
+}
+.resume-tag{
+  display:inline-block;padding:2px 8px;margin-right:8px;
+  background:#1c6b4e;color:#fff;font-size:11px;font-weight:700;
+  -webkit-border-radius:999px;border-radius:999px;
+}
+.resume-name{font-weight:600;color:#17322c}
+.resume-actions{float:right}
+.resume-actions .btn{margin:0 0 0 6px;padding:6px 12px;font-size:12px}
+.tile-card.is-last-viewed{
+  border-color:#2a8c66;
+  -webkit-box-shadow:0 0 0 2px rgba(28,107,78,0.22);
+  box-shadow:0 0 0 2px rgba(28,107,78,0.22);
+}
+.tile-last-badge{
+  position:absolute;top:6px;right:6px;padding:2px 6px;
+  background:rgba(28,107,78,0.92);color:#fff;
+  font-size:11px;line-height:normal;font-weight:700;
+  -webkit-border-radius:5px;border-radius:5px;
+}
+
+/* Lightbox / Preview Stage */
+#stage{
+  position:fixed;left:0;right:0;top:0;bottom:0;
+  background:#0f1715;color:#fff;z-index:99;display:none;
+}
+#stage-nav{
+  position:absolute;top:0;left:0;right:0;height:54px;z-index:3;
+  background:rgba(15,23,21,0.84);padding:9px 12px;text-align:center;
+  border-bottom:1px solid rgba(255,255,255,0.12);
+  -webkit-box-sizing:border-box;box-sizing:border-box;
+}
+.stage-icon-btn{
+  display:inline-block;width:38px;height:38px;line-height:38px;padding:0;
+  text-align:center;background:transparent;border:none;
+  -webkit-appearance:none;appearance:none;outline:none;
+  color:#fff;-webkit-border-radius:8px;border-radius:8px;cursor:pointer;
+  vertical-align:top;margin-left:6px;text-decoration:none;
+  -webkit-box-sizing:border-box;box-sizing:border-box;
+  position:relative;z-index:2;
+}
+.stage-icon-btn svg{display:inline-block;width:20px;height:20px;vertical-align:middle}
+.stage-icon-btn.is-active{background:rgba(255,255,255,0.92);color:#111}
+#stage-close{float:left;margin-left:0}
+.stage-right{float:right;position:relative;z-index:2;font-size:0}
+#stage-index{
+  position:absolute;left:0;right:0;top:9px;height:36px;line-height:36px;
+  padding:0;font-size:15px;font-weight:600;color:#fff;text-align:center;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  pointer-events:none;z-index:1;
+}
+#stage-info-pop{
+  display:none;position:absolute;top:60px;right:12px;width:270px;max-width:86%;z-index:4;
+  padding:12px 14px;background:rgba(15,23,21,0.92);
+  border:1px solid rgba(255,255,255,0.18);
+  -webkit-border-radius:10px;border-radius:10px;
+  color:#edf2ef;text-align:left;font-size:12px;line-height:1.55;
+  -webkit-box-shadow:0 8px 24px rgba(0,0,0,0.45);box-shadow:0 8px 24px rgba(0,0,0,0.45);
+  -webkit-box-sizing:border-box;box-sizing:border-box;
+}
+#stage-info-pop.is-open{display:block}
+.stage-info-title{
+  font-size:13px;font-weight:700;color:#fff;
+  padding-bottom:6px;margin-bottom:6px;
+  border-bottom:1px solid rgba(255,255,255,0.14);
+  word-wrap:break-word;word-break:break-all;
+}
+.stage-info-row{overflow:hidden;margin:3px 0}
+.stage-info-k{float:left;width:68px;color:#9eb5ab}
+.stage-info-v{margin-left:70px;color:#f3f7f5;word-wrap:break-word;word-break:break-all}
+#screen{position:absolute;left:0;right:0;top:0;bottom:0;text-align:center}
+#photo,#video-player{
+  position:absolute;left:0;top:0;right:0;bottom:0;margin:auto;
+  max-height:100%;max-width:100%;
+}
+#video-player{display:none;background:#000}
+#control{
+  position:absolute;bottom:0;left:0;right:0;height:78px;z-index:3;
+  background:rgba(15,23,21,0.84);
+  border-top:1px solid rgba(255,255,255,0.12);
+  -webkit-box-sizing:border-box;box-sizing:border-box;
+}
+#stage-strip{
+  position:absolute;left:8px;right:8px;top:0;bottom:0;
+  overflow:hidden;text-align:center;white-space:nowrap;font-size:0;
+  padding-top:11px;-webkit-box-sizing:border-box;box-sizing:border-box;
+}
+.strip-slot{
+  display:inline-block;vertical-align:middle;
+  width:40px;height:52px;margin:0 3px;padding:0;
+  border:1px solid rgba(255,255,255,0.28);
+  background-color:#1c2926;
+  background-position:center center;
+  background-repeat:no-repeat;
+  -webkit-background-size:cover;background-size:cover;
+  -webkit-border-radius:4px;border-radius:4px;
+  cursor:pointer;opacity:0.62;overflow:hidden;position:relative;
+  -webkit-box-sizing:border-box;box-sizing:border-box;
+}
+.strip-slot.is-current{
+  width:60px;height:56px;margin:0 4px;
+  border:2px solid #fff;opacity:1;
+  -webkit-box-shadow:0 0 0 1px rgba(0,0,0,0.6);
+  box-shadow:0 0 0 1px rgba(0,0,0,0.6);
+}
+.strip-slot.is-empty{
+  visibility:hidden;pointer-events:none;
+  border-color:transparent;background:transparent;cursor:default;
+}
+.strip-video-tag{
+  display:block;font-size:11px;font-weight:700;color:#d6ebe2;
+  line-height:48px;text-align:center;
+}
+#stage.clean #stage-nav,#stage.clean #control,#stage.clean #stage-info-pop{display:none}
+
+/* Local iPad Album Picker Modal (iOS 7 Safari safe) */
+.album-mask{
+  position:fixed;left:0;right:0;top:0;bottom:0;
+  background:rgba(15,23,21,0.58);z-index:110;display:none;
+  padding:20px 14px;overflow-y:auto;-webkit-overflow-scrolling:touch;
+}
+.album-mask.is-open{display:block}
+.album-card{
+  max-width:480px;margin:28px auto;
+  background:#faf8f2;border:1px solid #cfc7b5;
+  -webkit-border-radius:14px;border-radius:14px;
+  -webkit-box-shadow:0 12px 32px rgba(15,23,21,0.32);
+  box-shadow:0 12px 32px rgba(15,23,21,0.32);
+  overflow:hidden;
+}
+.album-head{
+  padding:14px 16px;border-bottom:1px solid #e2dbcb;
+  background:#f3eee3;font-size:16px;font-weight:700;color:#16332d;
+}
+.album-msg{
+  padding:12px 16px;font-size:13px;line-height:1.5;color:#4f6059;
+}
+.album-msg.is-error{background:#fdf3f1;color:#9a2f27;border-bottom:1px solid #e8c0ba}
+.album-list{
+  max-height:280px;overflow-y:auto;-webkit-overflow-scrolling:touch;
+  border-top:1px solid #e6dfd0;border-bottom:1px solid #e6dfd0;
+  background:#fff;
+}
+.album-item{
+  display:block;width:100%;padding:12px 16px;
+  text-align:left;background:#fff;border:none;border-bottom:1px solid #eee8db;
+  cursor:pointer;overflow:hidden;
+}
+.album-item:last-child{border-bottom:none}
+.album-item.is-selected{background:#e6f4ec;color:#14523b}
+.album-name{
+  display:inline-block;max-width:74%;font-size:14px;font-weight:600;
+  color:#1a332d;vertical-align:middle;word-break:break-word;
+}
+.album-item.is-selected .album-name{color:#124a35}
+.album-count{
+  float:right;font-size:12px;color:#62706a;
+  font-family:"SFMono-Regular",Menlo,Consolas,monospace;
+  padding-top:2px;
+}
+.album-item.is-selected .album-count{color:#176942;font-weight:600}
+.album-actions{
+  padding:12px 16px;background:#f7f3ea;text-align:right;font-size:0;
+}
+.album-actions .btn{margin:0 0 6px 8px;padding:8px 13px;font-size:13px}
+.synced-row{
+  padding:11px 16px;border-bottom:1px solid #eee8db;
+  background:#fff;overflow:hidden;line-height:30px;
+}
+.synced-row:last-child{border-bottom:none}
+.synced-info{
+  float:left;max-width:68%;font-size:14px;font-weight:600;
+  color:#1a332d;word-break:break-word;
+}
+.synced-meta{
+  display:block;font-size:12px;font-weight:400;color:#62706a;line-height:1.4;
+}
+.synced-del{
+  float:right;padding:4px 12px;margin-top:2px;
+  font-size:12px;font-weight:600;line-height:1.4;
+  color:#a8332a;background:#fff5f4;border:1px solid #e2b2ac;
+  -webkit-border-radius:7px;border-radius:7px;cursor:pointer;
+}
+.synced-del:disabled{opacity:0.45;cursor:default}
+
+/* Hidden template data containers */
+.tpl-data{display:none}
+#dl-frame,#file-input,#folder-input{position:absolute;left:-9999px;top:-9999px;width:1px;height:1px;border:0;opacity:0}
+
+@media (max-width:960px){
+  .tile-wrap{width:33.3333%}
+  .toolbar-right{float:none;margin-top:8px}
+}
+@media (max-width:600px){
+  .shell{padding:12px 3% 28px}
+  .hero{padding:16px 14px}
+  .hero-top{padding-left:64px}
+  .switch-emblem{width:50px;height:50px}
+  h1{font-size:21px}
+  .tile-wrap{width:50%}
+  .share-url{max-width:100%;display:block;margin:4px 0 8px}
+  .btn-copy{float:none;display:inline-block}
+  .row-left{float:none;width:100%;padding-right:0}
+  .row-actions{float:none;text-align:left;margin-top:8px}
+  .row-btn{margin-left:0;margin-right:6px}
+  .resume-info{float:none;max-width:100%;margin-bottom:8px}
+  .resume-actions{float:none}
+  .resume-actions .btn{margin:0 6px 0 0}
+  .stage-icon-btn{width:36px;height:36px;line-height:36px;margin-left:4px}
+  .stage-icon-btn svg{width:19px;height:19px}
+  #stage-close{margin-left:0}
+  #stage-strip{left:6px;right:6px;padding-top:14px}
+  .strip-slot{width:34px;height:46px;margin:0 2px}
+  .strip-slot.is-current{width:52px;height:50px;margin:0 3px}
+  .strip-video-tag{line-height:42px}
+}
+</style>
+</head>
+<body>
+<textarea id="tpl-meta" class="tpl-data" readonly aria-hidden="true">@@META@@</textarea>
+<textarea id="tpl-list" class="tpl-data" readonly aria-hidden="true">@@LIST@@</textarea>
+<iframe id="dl-frame" name="dl-frame" title="download" tabindex="-1"></iframe>
+<input id="file-input" type="file" multiple>
+<input id="folder-input" type="file" webkitdirectory directory multiple>
+
+<div class="shell">
+  <header id="hero-card" class="hero">
+    <div class="hero-top">
+      <div class="switch-emblem" title="局域网读写共享已开启 (ON)" aria-hidden="true">
+        <div class="switch-well">
+          <div class="switch-lever"><span class="switch-led"></span></div>
+        </div>
+      </div>
+      <div class="meta-row">
+        <span class="status-pill"><span class="status-dot"></span>局域网读写已开启</span>
+        <span id="host-label" class="host-tag">可信局域网直连 · 免密读写</span>
+      </div>
+      <h1 id="page-title">@@TITLE@@</h1>
+      <div class="stats-line">
+        共 <strong id="stat-count">0</strong> 个文件 · 总大小 <strong id="stat-size">0 B</strong>
+        <span id="stat-filter"></span>
+      </div>
+    </div>
+
+    <div class="share-bar">
+      <span class="share-label">局域网地址</span>
+      <span id="share-url-text" class="share-url">@@SHARE_URL@@</span>
+      <button id="btn-copy" class="btn-copy" type="button">复制地址</button>
+    </div>
+
+    <div class="actions">
+      <button id="btn-download-all" class="btn btn-primary" type="button">顺序下载全部</button>
+      <button id="btn-upload" class="btn btn-upload" type="button">上传照片 / 视频</button>
+      <button id="btn-upload-folder" class="btn btn-upload" type="button">上传文件夹</button>
+      <button id="btn-synced-albums" class="btn btn-subtle btn-hidden" type="button">独立照片文件夹</button>
+      <a id="btn-zip" class="btn btn-hidden" href="album.zip">下载整册 ZIP</a>
+      <button id="btn-refresh" class="btn btn-subtle" type="button">刷新列表</button>
+    </div>
+
+    <div id="drop-zone" class="drop-zone">
+      当前上传目标目录：<strong id="upload-target-label">根目录 (/)</strong> · 点击「上传照片 / 视频」或「上传文件夹」，也可直接将文件 / 文件夹拖拽至此处上传
+    </div>
+
+    <div id="up-panel" class="dl-panel is-upload" aria-live="polite">
+      <div class="dl-head">
+        <div id="up-status" class="dl-title">准备上传...</div>
+        <div id="up-counts" class="dl-counts"></div>
+      </div>
+      <div class="dl-bar"><div id="up-bar-fill" class="dl-bar-fill"></div></div>
+      <div class="dl-foot">
+        <button id="btn-up-cancel" class="btn btn-danger" type="button">取消上传</button>
+        <button id="btn-up-close" class="btn btn-subtle btn-hidden" type="button">收起</button>
+      </div>
+    </div>
+
+    <div id="dl-panel" class="dl-panel" aria-live="polite">
+      <div class="dl-head">
+        <div id="dl-status" class="dl-title">准备顺序下载...</div>
+        <div id="dl-counts" class="dl-counts"></div>
+      </div>
+      <div class="dl-bar"><div id="dl-bar-fill" class="dl-bar-fill"></div></div>
+      <div class="dl-foot">
+        <button id="btn-dl-cancel" class="btn btn-danger" type="button">取消下载</button>
+        <button id="btn-dl-retry" class="btn btn-primary btn-hidden" type="button">重试失败项</button>
+        <button id="btn-dl-close" class="btn btn-subtle btn-hidden" type="button">收起</button>
+      </div>
+      <p id="dl-note" class="dl-note"></p>
+    </div>
+  </header>
+
+  <section class="toolbar" aria-label="筛选与视图">
+    <div id="kind-tabs" class="tabs">
+      <button class="tab is-active" type="button" data-kind="all">全部</button>
+      <button class="tab" type="button" data-kind="image">照片</button>
+      <button class="tab" type="button" data-kind="video">视频</button>
+      <button class="tab" type="button" data-kind="file">其他文件</button>
+    </div>
+    <div class="toolbar-right">
+      <select id="folder-select" class="folder-select" aria-label="子文件夹">
+        <option value="">全部文件夹</option>
+      </select>
+      <span class="view-toggle">
+        <button id="view-grid" class="view-btn first is-active" type="button">网格</button><button id="view-list" class="view-btn last" type="button">列表</button>
+      </span>
+    </div>
+  </section>
+
+  <div id="resume-bar" class="resume-bar" role="region" aria-label="续看提示">
+    <div class="resume-info">
+      <span class="resume-tag">上次看到</span>
+      <span id="resume-name" class="resume-name"></span>
+    </div>
+    <div class="resume-actions">
+      <button id="btn-resume-open" class="btn btn-primary" type="button">继续查看</button>
+      <button id="btn-resume-dismiss" class="btn btn-subtle" type="button">忽略</button>
+    </div>
+  </div>
+
+  <main>
+    <div id="content"></div>
+    <div class="more-wrap">
+      <button id="btn-more" class="btn btn-subtle btn-hidden" type="button">加载更多</button>
+    </div>
+  </main>
+
+  <footer class="footer">
+    可信局域网免密直连：打开网址即拥有完整读写权限（上传照片/视频、上传文件夹、顺序下载全部、删除文件）。
+  </footer>
+</div>
+
+<div id="stage" role="dialog" aria-label="媒体预览">
+  <div id="screen">
+    <img id="photo" alt="照片预览">
+    <video id="video-player" controls playsinline webkit-playsinline></video>
+  </div>
+  <div id="stage-nav">
+    <button id="stage-close" class="stage-icon-btn" type="button" aria-label="返回" title="返回"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 5 8 12 15 19"></polyline></svg></button>
+    <span id="stage-index"></span>
+    <span class="stage-right">
+      <button id="stage-info-btn" class="stage-icon-btn" type="button" aria-expanded="false" aria-label="图片信息" title="图片信息"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7.5"></circle><line x1="12" y1="11.2" x2="12" y2="15.6"></line><circle cx="12" cy="8.3" r="0.95" fill="currentColor" stroke="none"></circle></svg></button>
+      <a id="stage-save" class="stage-icon-btn" href="#" aria-label="下载" title="下载"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4.5v10"></path><polyline points="8.2 10.8 12 14.6 15.8 10.8"></polyline><path d="M5 15.5v2.5a1.5 1.5 0 0 0 1.5 1.5h11a1.5 1.5 0 0 0 1.5-1.5v-2.5"></path></svg></a>
+      <button id="stage-del" class="stage-icon-btn" type="button" aria-label="删除" title="删除"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="5 7.5 19 7.5"></polyline><path d="M9.2 7.5V5.5a1 1 0 0 1 1-1h3.6a1 1 0 0 1 1 1v2"></path><path d="M6.8 7.5l.9 10.7a1.4 1.4 0 0 0 1.4 1.3h5.8a1.4 1.4 0 0 0 1.4-1.3l.9-10.7"></path><line x1="10.2" y1="11" x2="10.2" y2="16"></line><line x1="13.8" y1="11" x2="13.8" y2="16"></line></svg></button>
+    </span>
+  </div>
+  <div id="stage-info-pop" role="region" aria-label="图片信息"></div>
+  <div id="control">
+    <div id="stage-strip" aria-label="前后缩略图导航"></div>
+  </div>
+</div>
+
+<div id="album-picker" class="album-mask" role="dialog" aria-label="选择要上传的 iPad 相簿">
+  <div class="album-card">
+    <div id="album-picker-title" class="album-head">选择要上传的 iPad 相簿</div>
+    <div id="album-picker-msg" class="album-msg">正在读取本机相簿...</div>
+    <div id="album-picker-list" class="album-list"></div>
+    <div class="album-actions">
+      <button id="btn-album-retry" class="btn btn-subtle btn-hidden" type="button">重试</button>
+      <button id="btn-album-fallback" class="btn btn-subtle btn-hidden" type="button">改用系统照片选择</button>
+      <button id="btn-album-start" class="btn btn-upload" type="button" disabled>开始上传所选相簿</button>
+      <button id="btn-album-close" class="btn btn-subtle" type="button">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div id="synced-albums-modal" class="album-mask" role="dialog" aria-label="管理独立照片文件夹">
+  <div class="album-card">
+    <div class="album-head">管理独立照片文件夹</div>
+    <div id="synced-albums-msg" class="album-msg">正在读取独立照片文件夹...</div>
+    <div id="synced-albums-list" class="album-list"></div>
+    <div class="album-actions">
+      <button id="btn-synced-refresh" class="btn btn-subtle" type="button">刷新</button>
+      <button id="btn-synced-close" class="btn btn-subtle" type="button">关闭</button>
+    </div>
+  </div>
+</div>
+
+<script>
+// Only the local launch page owns the server. A LAN viewer never holds it open.
+(function () {
+  if (location.hostname !== '127.0.0.1' || !window.EventSource) return;
+  var stream;
+  function connect() {
+    if (!stream) stream = new EventSource('/api/owner');
+  }
+  window.addEventListener('pagehide', function () {
+    if (stream) stream.close();
+    stream = null;
+  });
+  window.addEventListener('pageshow', connect);
+  connect();
+}());
+(function () {
+  var BLOB_MAX_BYTES = 150 * 1024 * 1024;
+  var UPLOAD_CHUNK_BYTES_IOS7 = 16 * 1024 * 1024;
+  var UPLOAD_CONCURRENCY_WIN = (function () { return /iPad|iPhone|iPod/i.test(navigator.userAgent || '') ? 3 : 6; }());
+  var UPLOAD_STALL_TIMEOUT_MS = 30000;
+  var UPLOAD_MAX_RETRIES = 2;
+  var LOCAL_IOS7_DAEMON = 'http://127.0.0.1:8787';
+  var isIosDevice = /iPad|iPhone|iPod/i.test(navigator.userAgent || '');
+  function isLoopbackPage() {
+    var h = String((window.location && window.location.hostname) || '').toLowerCase();
+    return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]';
+  }
+  var isLocalControlPage = isLoopbackPage();
+  var allFiles = [];
+  var extraFolders = [];
+  var shownFiles = [];
+  var previewFiles = [];
+  var meta = {
+    title: '',
+    shareUrl: '',
+    totalCount: 0,
+    totalSize: 0,
+    hasZip: false,
+    canWrite: true,
+    host: '',
+    folders: []
+  };
+  var activeKind = 'all';
+  var activeFolder = '';
+  var viewMode = 'grid';
+  var renderedCount = 0;
+  var firstImageOrientation = '';
+  var firstImageProbeSeq = 0;
+  var imageRatioCache = {};
+
+  var stagePos = 0;
+  var lastViewedRecord = null;
+  var resumeDismissed = false;
+  var stageInfoOpen = false;
+
+  var dlState = {
+    running: false,
+    cancelled: false,
+    queue: [],
+    failed: [],
+    index: 0,
+    doneCount: 0,
+    xhr: null,
+    timer: null
+  };
+
+  var upState = {
+    running: false,
+    cancelled: false,
+    files: [],
+    index: 0,
+    doneCount: 0,
+    failedCount: 0,
+    photosCount: 0,
+    videosCount: 0,
+    filesCount: 0,
+    queuedCount: 0,
+    uploadedAlbums: [],
+    uploadedVideos: [],
+    targetFolder: '',
+    xhr: null,
+    activeXhrs: [],
+    inFlight: 0,
+    totalBytes: 0,
+    fileSentBytes: {},
+    lastUiAt: 0,
+    startedAt: 0,
+    lastError: '',
+    stallTimer: null,
+    importPollTimer: null,
+    importPollSeq: 0
+  };
+
+  var albumPickerState = {
+    albums: [],
+    selected: {}
+  };
+
+  var albumPushState = {
+    running: false,
+    cancelled: false,
+    queue: [],
+    index: 0,
+    pollTimer: null,
+    totalFilesDone: 0,
+    totalFilesFailed: 0,
+    lastError: ''
+  };
+
+  var syncedAlbums = [];
+  var syncedDeleting = false;
+
+  function el(id) {
+    return document.getElementById(id);
+  }
+
+  function trimStr(s) {
+    return String(s || '').replace(/^\s+|\s+$/g, '');
+  }
+
+  function readJsonFromTextarea(id, fallback) {
+    var node = el(id);
+    if (!node) { return fallback; }
+    var raw = trimStr(node.value || node.textContent || '');
+    if (!raw || raw.indexOf('@@') === 0) { return fallback; }
+    try {
+      return JSON.parse(raw);
+    } catch (e) {
+      return fallback;
+    }
+  }
+
+  function formatBytes(bytes) {
+    var n = Number(bytes) || 0;
+    if (n < 1024) { return n + ' B'; }
+    if (n < 1024 * 1024) { return (n / 1024).toFixed(1) + ' KB'; }
+    if (n < 1024 * 1024 * 1024) { return (n / (1024 * 1024)).toFixed(1) + ' MB'; }
+    return (n / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+  }
+
+  function getExtension(name) {
+    var s = String(name || '');
+    var dot = s.lastIndexOf('.');
+    if (dot < 0 || dot === s.length - 1) { return 'FILE'; }
+    return s.slice(dot + 1).toUpperCase().slice(0, 6);
+  }
+
+  function normalizeFile(raw) {
+    if (!raw) { return null; }
+    if (Object.prototype.toString.call(raw) === '[object Array]') {
+      var lid = String(raw[0] || '');
+      var lname = String(raw[1] || lid);
+      var lfolder = String(raw[2] || '.');
+      return {
+        id: lid,
+        name: lname,
+        fileName: lname,
+        folder: lfolder,
+        size: 0,
+        mtimeMs: 0,
+        mime: 'image/jpeg',
+        kind: 'image',
+        isImage: true,
+        url: 'view/' + lid,
+        thumbUrl: 'thumb/' + lid,
+        downloadUrl: 'original/' + lid
+      };
+    }
+    var id = String(raw.id || '');
+    var fileName = String(raw.fileName || raw.name || id);
+    var name = String(raw.name || fileName);
+    var kind = String(raw.kind || (raw.isImage ? 'image' : 'file'));
+    var isImage = typeof raw.isImage === 'boolean' ? raw.isImage : (kind === 'image');
+    return {
+      id: id,
+      name: name,
+      fileName: fileName,
+      folder: String(raw.folder || '.'),
+      size: Number(raw.size) || 0,
+      mtimeMs: Number(raw.mtimeMs) || 0,
+      mime: String(raw.mime || 'application/octet-stream'),
+      kind: kind,
+      isImage: isImage,
+      url: raw.url ? String(raw.url) : ('view/' + id),
+      thumbUrl: raw.thumbUrl ? String(raw.thumbUrl) : (isImage ? ('thumb/' + id) : ''),
+      downloadUrl: raw.downloadUrl ? String(raw.downloadUrl) : ('original/' + id)
+    };
+  }
+
+  function compareNatural(a, b) {
+    var sa = String(a || '');
+    var sb = String(b || '');
+    var la = sa.toLowerCase();
+    var lb = sb.toLowerCase();
+    var ia = 0;
+    var ib = 0;
+    var lenA = la.length;
+    var lenB = lb.length;
+    var ca;
+    var cb;
+    var isDigA;
+    var isDigB;
+    var ea;
+    var eb;
+    var za;
+    var zb;
+    var na;
+    var nb;
+
+    while (ia < lenA && ib < lenB) {
+      ca = la.charCodeAt(ia);
+      cb = lb.charCodeAt(ib);
+      isDigA = ca >= 48 && ca <= 57;
+      isDigB = cb >= 48 && cb <= 57;
+
+      if (isDigA && isDigB) {
+        ea = ia;
+        while (ea < lenA && la.charCodeAt(ea) >= 48 && la.charCodeAt(ea) <= 57) {
+          ea++;
+        }
+        eb = ib;
+        while (eb < lenB && lb.charCodeAt(eb) >= 48 && lb.charCodeAt(eb) <= 57) {
+          eb++;
+        }
+        za = ia;
+        while (za < ea && la.charCodeAt(za) === 48) {
+          za++;
+        }
+        zb = ib;
+        while (zb < eb && lb.charCodeAt(zb) === 48) {
+          zb++;
+        }
+        na = la.slice(za, ea);
+        nb = lb.slice(zb, eb);
+        if (na.length !== nb.length) {
+          return na.length < nb.length ? -1 : 1;
+        }
+        if (na !== nb) {
+          return na < nb ? -1 : 1;
+        }
+        ia = ea;
+        ib = eb;
+        continue;
+      }
+
+      if (ca !== cb) {
+        return ca < cb ? -1 : 1;
+      }
+      ia++;
+      ib++;
+    }
+
+    if (lenA !== lenB) { return lenA < lenB ? -1 : 1; }
+    if (la < lb) { return -1; }
+    if (la > lb) { return 1; }
+    if (sa < sb) { return -1; }
+    if (sa > sb) { return 1; }
+    return 0;
+  }
+
+  function normalizeList(list) {
+    var out = [];
+    if (!list || Object.prototype.toString.call(list) !== '[object Array]') {
+      return out;
+    }
+    var i;
+    for (i = 0; i < list.length; i++) {
+      var item = normalizeFile(list[i]);
+      if (item && item.id) {
+        out.push(item);
+      }
+    }
+    out.sort(function (a, b) {
+      return compareNatural(a.name, b.name);
+    });
+    return out;
+  }
+
+  function sumSize(files) {
+    var total = 0;
+    var i;
+    for (i = 0; i < files.length; i++) {
+      total += Number(files[i].size) || 0;
+    }
+    return total;
+  }
+
+  function badgeClassForFile(f) {
+    if (f.kind === 'image') { return 'is-image'; }
+    if (f.kind === 'video') { return 'is-video'; }
+    var ext = getExtension(f.fileName);
+    if (ext === 'ZIP' || ext === 'RAR' || ext === '7Z' || ext === 'TAR' || ext === 'GZ') {
+      return 'is-archive';
+    }
+    if (ext === 'PDF' || ext === 'DOC' || ext === 'DOCX' || ext === 'TXT' || ext === 'MD') {
+      return 'is-doc';
+    }
+    return '';
+  }
+
+  function supportsBlobDownload() {
+    var a = document.createElement('a');
+    var ua = navigator.userAgent || '';
+    var isIOS = /iPad|iPhone|iPod/.test(ua);
+    var hasUrl = typeof window.URL !== 'undefined' && typeof window.URL.createObjectURL === 'function';
+    return !isIOS && ('download' in a) && hasUrl && typeof window.Blob !== 'undefined';
+  }
+
+  var useBlobMode = supportsBlobDownload();
+
+  function updateUploadTargetLabel() {
+    var lbl = el('upload-target-label');
+    if (lbl) {
+      lbl.textContent = activeFolder ? ('/' + activeFolder) : '根目录 (/)';
+    }
+  }
+
+  function updateHeader() {
+    var hostLabel = '可信局域网直连 · 免密读写';
+    if (meta.host === 'ios7') {
+      hostLabel = 'iOS 7 照片与文件读写共享';
+    } else if (meta.host === 'wsh') {
+      hostLabel = 'Windows 11 文件夹读写共享';
+    } else if (meta.host === 'node') {
+      hostLabel = 'Node.js 局域网读写共享';
+    }
+    el('host-label').textContent = hostLabel;
+
+    var titleText = trimStr(meta.title);
+    var currentTitle = trimStr(el('page-title').textContent || el('page-title').innerText || '');
+    if (titleText) {
+      el('page-title').textContent = titleText;
+      document.title = titleText;
+    } else if (!currentTitle || currentTitle === '@@TITLE@@') {
+      el('page-title').textContent = '局域网共享目录';
+      document.title = '局域网共享目录';
+    }
+
+    var urlText = trimStr(meta.shareUrl);
+    var existingUrl = trimStr(el('share-url-text').textContent || el('share-url-text').innerText || '');
+    if (!urlText) {
+      urlText = (existingUrl && existingUrl !== '@@SHARE_URL@@') ? existingUrl : window.location.href;
+    } else if (urlText.indexOf('http://') !== 0 && urlText.indexOf('https://') !== 0) {
+      urlText = window.location.protocol + '//' + window.location.host + urlText;
+    }
+    el('share-url-text').textContent = urlText;
+
+    var totalCount = allFiles.length;
+    var totalSize = meta.totalSize > 0 && allFiles.length === meta.totalCount ? meta.totalSize : sumSize(allFiles);
+    el('stat-count').textContent = String(totalCount);
+    el('stat-size').textContent = formatBytes(totalSize);
+
+    var zipBtn = el('btn-zip');
+    if (meta.hasZip && totalCount > 0) {
+      zipBtn.className = 'btn';
+    } else {
+      zipBtn.className = 'btn btn-hidden';
+    }
+
+    var canWrite = meta.canWrite !== false;
+    var allowTransferWrite = canWrite && !isLocalControlPage;
+    var folderBtn = el('btn-upload-folder');
+    var dropEl = el('drop-zone');
+    el('btn-download-all').className = isLocalControlPage ? 'btn btn-primary btn-hidden' : 'btn btn-primary';
+    el('btn-upload').className = allowTransferWrite ? 'btn btn-upload' : 'btn btn-upload btn-hidden';
+    if (!allowTransferWrite) {
+      folderBtn.className = 'btn btn-upload btn-hidden';
+    } else if (isIosDevice && meta.host === 'ios7') {
+      folderBtn.className = 'btn btn-upload btn-hidden';
+    } else if (isIosDevice && meta.host !== 'ios7') {
+      folderBtn.className = 'btn btn-upload';
+      folderBtn.textContent = '上传相簿';
+    } else {
+      folderBtn.className = 'btn btn-upload';
+      folderBtn.textContent = '上传文件夹';
+    }
+    dropEl.style.display = allowTransferWrite ? 'block' : 'none';
+    if (allowTransferWrite) {
+      dropEl.innerHTML = '';
+      dropEl.appendChild(document.createTextNode('当前上传目标目录：'));
+      var strongLbl = document.createElement('strong');
+      strongLbl.id = 'upload-target-label';
+      strongLbl.textContent = activeFolder ? ('/' + activeFolder) : '根目录 (/)';
+      dropEl.appendChild(strongLbl);
+      if (isIosDevice && meta.host === 'ios7') {
+        dropEl.appendChild(document.createTextNode(' · 点击「上传照片 / 视频」写入系统照片或视频 App'));
+      } else if (isIosDevice && meta.host !== 'ios7') {
+        dropEl.appendChild(document.createTextNode(' · 点击「上传照片 / 视频」或「上传相簿」批量上传至 Windows'));
+      } else {
+        dropEl.appendChild(document.createTextNode(' · 点击「上传照片 / 视频」或「上传文件夹」，也可直接将文件 / 文件夹拖拽至此处上传'));
+      }
+    }
+    var syncedBtn = el('btn-synced-albums');
+    if (syncedBtn) {
+      if (meta.host === 'ios7' && canWrite) {
+        syncedBtn.className = 'btn btn-subtle';
+        syncedBtn.textContent = syncedAlbums.length ? ('独立照片文件夹 (' + syncedAlbums.length + ')') : '独立照片文件夹';
+      } else {
+        syncedBtn.className = 'btn btn-subtle btn-hidden';
+      }
+    }
+    el('stage-del').style.display = canWrite ? 'inline-block' : 'none';
+    updateUploadTargetLabel();
+  }
+
+  function rebuildFolderSelect() {
+    var sel = el('folder-select');
+    var prev = activeFolder;
+    var dirs = [];
+    var i;
+    for (i = 0; i < allFiles.length; i++) {
+      var d = allFiles[i].folder;
+      if (d && d !== '.' && dirs.indexOf(d) < 0) {
+        dirs.push(d);
+      }
+    }
+    if (meta.folders && Object.prototype.toString.call(meta.folders) === '[object Array]') {
+      for (i = 0; i < meta.folders.length; i++) {
+        var mf = String(meta.folders[i] || '');
+        if (mf && mf !== '.' && dirs.indexOf(mf) < 0) {
+          dirs.push(mf);
+        }
+      }
+    }
+    for (i = 0; i < extraFolders.length; i++) {
+      if (extraFolders[i] && dirs.indexOf(extraFolders[i]) < 0) {
+        dirs.push(extraFolders[i]);
+      }
+    }
+    dirs.sort(compareNatural);
+    sel.innerHTML = '';
+    var optAll = document.createElement('option');
+    optAll.value = '';
+    optAll.textContent = '全部文件夹 (上传至根目录)';
+    sel.appendChild(optAll);
+    for (i = 0; i < dirs.length; i++) {
+      var opt = document.createElement('option');
+      opt.value = dirs[i];
+      opt.textContent = dirs[i];
+      sel.appendChild(opt);
+    }
+    if (dirs.length === 0) {
+      sel.style.display = 'none';
+      activeFolder = '';
+    } else {
+      sel.style.display = 'inline-block';
+      if (dirs.indexOf(prev) >= 0) {
+        sel.value = prev;
+        activeFolder = prev;
+      } else {
+        sel.value = '';
+        activeFolder = '';
+      }
+    }
+    updateUploadTargetLabel();
+  }
+
+  function updateKindTabCounts() {
+    var counts = { all: allFiles.length, image: 0, video: 0, file: 0 };
+    var i;
+    for (i = 0; i < allFiles.length; i++) {
+      var k = allFiles[i].kind;
+      if (k === 'image') { counts.image++; }
+      else if (k === 'video') { counts.video++; }
+      else { counts.file++; }
+    }
+    var labels = { all: '全部', image: '照片', video: '视频', file: '其他文件' };
+    var tabs = el('kind-tabs').getElementsByTagName('button');
+    for (i = 0; i < tabs.length; i++) {
+      var btn = tabs[i];
+      var kind = btn.getAttribute('data-kind');
+      btn.textContent = labels[kind] + ' (' + counts[kind] + ')';
+      btn.className = kind === activeKind ? 'tab is-active' : 'tab';
+    }
+  }
+
+  function applyFilter() {
+    shownFiles = [];
+    previewFiles = [];
+    var i;
+    for (i = 0; i < allFiles.length; i++) {
+      var f = allFiles[i];
+      if (activeFolder && f.folder !== activeFolder) { continue; }
+      if (activeKind !== 'all') {
+        if (activeKind === 'file') {
+          if (f.kind === 'image' || f.kind === 'video') { continue; }
+        } else if (f.kind !== activeKind) {
+          continue;
+        }
+      }
+      shownFiles.push(f);
+      if (f.kind === 'image' || f.kind === 'video') {
+        previewFiles.push(f);
+      }
+    }
+
+    var filterInfo = el('stat-filter');
+    if (shownFiles.length !== allFiles.length) {
+      filterInfo.textContent = ' · 当前显示 ' + shownFiles.length + ' 个 (' + formatBytes(sumSize(shownFiles)) + ')';
+    } else {
+      filterInfo.textContent = '';
+    }
+
+    var dlAllBtn = el('btn-download-all');
+    dlAllBtn.disabled = !shownFiles.length || dlState.running;
+    if (!dlState.running) {
+      dlAllBtn.textContent = shownFiles.length ? ('顺序下载全部 (' + shownFiles.length + ')') : '顺序下载全部';
+    }
+
+    syncTileFrameFromFirstImage();
+    renderContent(true);
+  }
+
+  function requestDeleteFile(f, fromStage) {
+    if (!f || !f.id) { return; }
+    if (!window.confirm('确定要从共享目录删除「' + f.name + '」吗？')) {
+      return;
+    }
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', 'api/delete?id=' + encodeURIComponent(f.id), true);
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4) { return; }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        if (fromStage) {
+          closeStage();
+        }
+        fetchFileList(false);
+      } else {
+        window.alert('删除失败 (' + xhr.status + ')');
+      }
+    };
+    try {
+      xhr.send('');
+    } catch (e) {
+      window.alert('删除请求发送失败');
+    }
+  }
+
+  function createGridTile(f, index) {
+    var wrap = document.createElement('div');
+    wrap.className = 'tile-wrap';
+
+    var card = document.createElement('div');
+    var isLastViewed = !!(lastViewedRecord && lastViewedRecord.name === f.name);
+    card.className = isLastViewed ? 'tile-card is-last-viewed' : 'tile-card';
+
+    var mediaBtn = document.createElement('button');
+    mediaBtn.type = 'button';
+    mediaBtn.className = 'tile-media';
+    mediaBtn.title = f.name;
+
+    var ratio = document.createElement('span');
+    ratio.className = 'tile-ratio';
+
+    if (f.isImage) {
+      var img = document.createElement('span');
+      var safeSrc = String(f.thumbUrl || f.url || '').replace(/["\\]/g, '');
+      img.className = 'tile-img';
+      img.setAttribute('role', 'img');
+      img.setAttribute('aria-label', f.fileName);
+      img.style.backgroundImage = 'url("' + safeSrc + '")';
+      ratio.appendChild(img);
+    } else {
+      var box = document.createElement('span');
+      box.className = 'tile-file-badge';
+      var pill = document.createElement('span');
+      pill.className = 'ext-pill ' + badgeClassForFile(f);
+      pill.textContent = getExtension(f.fileName);
+      box.appendChild(pill);
+      ratio.appendChild(box);
+    }
+
+    var idx = document.createElement('span');
+    idx.className = 'tile-index';
+    idx.textContent = '#' + (index + 1);
+    ratio.appendChild(idx);
+
+    if (isLastViewed) {
+      var lastBadge = document.createElement('span');
+      lastBadge.className = 'tile-last-badge';
+      lastBadge.textContent = '上次看到';
+      ratio.appendChild(lastBadge);
+    }
+
+    mediaBtn.appendChild(ratio);
+    mediaBtn.onclick = function () {
+      if (f.kind === 'image' || f.kind === 'video') {
+        openPreviewById(f.id);
+      } else {
+        triggerSingleDownload(f);
+      }
+    };
+
+    var metaBox = document.createElement('div');
+    metaBox.className = 'tile-meta';
+
+    var nameEl = document.createElement('span');
+    nameEl.className = 'tile-name';
+    nameEl.textContent = f.fileName;
+    nameEl.title = f.name;
+
+    var subEl = document.createElement('div');
+    subEl.className = 'tile-sub';
+
+    var sizeEl = document.createElement('span');
+    sizeEl.className = 'tile-size';
+    sizeEl.textContent = formatBytes(f.size);
+
+    var btnsWrap = document.createElement('span');
+    btnsWrap.className = 'tile-btns';
+
+    var dlLink = document.createElement('a');
+    dlLink.className = 'tile-dl';
+    dlLink.href = f.downloadUrl;
+    dlLink.setAttribute('download', f.fileName);
+    dlLink.textContent = '下载';
+    btnsWrap.appendChild(dlLink);
+
+    if (meta.canWrite !== false) {
+      var delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'tile-del';
+      delBtn.textContent = '删除';
+      delBtn.onclick = function () { requestDeleteFile(f, false); };
+      btnsWrap.appendChild(delBtn);
+    }
+
+    subEl.appendChild(sizeEl);
+    subEl.appendChild(btnsWrap);
+    metaBox.appendChild(nameEl);
+    metaBox.appendChild(subEl);
+
+    card.appendChild(mediaBtn);
+    card.appendChild(metaBox);
+    wrap.appendChild(card);
+    return wrap;
+  }
+
+  function createListRow(f, index) {
+    var row = document.createElement('div');
+    row.className = 'file-row';
+
+    var left = document.createElement('div');
+    left.className = 'row-left';
+
+    var badge = document.createElement('span');
+    badge.className = 'row-badge ' + badgeClassForFile(f);
+    badge.textContent = getExtension(f.fileName);
+
+    var info = document.createElement('div');
+    info.className = 'row-info';
+
+    var nameEl = document.createElement('span');
+    nameEl.className = 'row-name';
+    nameEl.textContent = (index + 1) + '. ' + f.fileName;
+
+    var subText = formatBytes(f.size);
+    if (f.folder && f.folder !== '.') {
+      subText += ' · ' + f.folder;
+    }
+    var subEl = document.createElement('span');
+    subEl.className = 'row-sub';
+    subEl.textContent = subText;
+
+    info.appendChild(nameEl);
+    info.appendChild(subEl);
+    left.appendChild(badge);
+    left.appendChild(info);
+
+    var actions = document.createElement('div');
+    actions.className = 'row-actions';
+
+    if (f.kind === 'image' || f.kind === 'video') {
+      var prevBtn = document.createElement('button');
+      prevBtn.type = 'button';
+      prevBtn.className = 'row-btn';
+      prevBtn.textContent = '预览';
+      prevBtn.onclick = function () { openPreviewById(f.id); };
+      actions.appendChild(prevBtn);
+    }
+
+    var dlBtn = document.createElement('a');
+    dlBtn.className = 'row-btn is-dl';
+    dlBtn.href = f.downloadUrl;
+    dlBtn.setAttribute('download', f.fileName);
+    dlBtn.textContent = '下载';
+    actions.appendChild(dlBtn);
+
+    if (meta.canWrite !== false) {
+      var delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'row-btn is-del';
+      delBtn.textContent = '删除';
+      delBtn.onclick = function () { requestDeleteFile(f, false); };
+      actions.appendChild(delBtn);
+    }
+
+    row.appendChild(left);
+    row.appendChild(actions);
+    return row;
+  }
+
+  function renderContent(reset) {
+    var content = el('content');
+    var moreBtn = el('btn-more');
+    var container;
+
+    if (reset) {
+      content.innerHTML = '';
+      renderedCount = 0;
+    }
+
+    if (!shownFiles.length) {
+      var empty = document.createElement('div');
+      empty.className = 'empty';
+      if (allFiles.length === 0) {
+        if (isLocalControlPage) {
+          empty.textContent = '共享目录暂为空，请使用局域网其他设备访问上方局域网地址进行上传或下载。';
+        } else if (isIosDevice && meta.host !== 'ios7') {
+          empty.textContent = '共享目录暂为空，可点击上方「上传照片 / 视频」或「上传相簿」直接写入文件。';
+        } else {
+          empty.textContent = '共享目录暂为空，可点击上方「上传照片 / 视频」或「上传文件夹」直接写入文件。';
+        }
+      } else {
+        empty.textContent = '当前筛选条件下没有可显示的文件。';
+      }
+      content.appendChild(empty);
+      moreBtn.className = 'btn btn-subtle btn-hidden';
+      return;
+    }
+
+    if (viewMode === 'grid') {
+      container = content.firstChild;
+      if (!container || container.className !== 'grid') {
+        container = document.createElement('div');
+        container.className = 'grid';
+        content.appendChild(container);
+      }
+    } else {
+      container = content.firstChild;
+      if (!container || container.className !== 'file-list') {
+        container = document.createElement('div');
+        container.className = 'file-list';
+        content.appendChild(container);
+      }
+    }
+
+    var end = shownFiles.length;
+    var frag = document.createDocumentFragment();
+    var i;
+    for (i = renderedCount; i < end; i++) {
+      if (viewMode === 'grid') {
+        frag.appendChild(createGridTile(shownFiles[i], i));
+      } else {
+        frag.appendChild(createListRow(shownFiles[i], i));
+      }
+    }
+    container.appendChild(frag);
+    renderedCount = end;
+    moreBtn.className = 'btn btn-subtle btn-hidden';
+  }
+
+  function setViewMode(mode) {
+    viewMode = mode === 'list' ? 'list' : 'grid';
+    el('view-grid').className = viewMode === 'grid' ? 'view-btn first is-active' : 'view-btn first';
+    el('view-list').className = viewMode === 'list' ? 'view-btn last is-active' : 'view-btn last';
+    renderContent(true);
+  }
+
+  function triggerSingleDownload(f) {
+    var a = document.createElement('a');
+    a.href = f.downloadUrl;
+    a.setAttribute('download', f.fileName);
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
+
+  // ===== Sequential Chunked Upload ("上传照片 / 文件") =====
+  function sliceBlob(file, start, end) {
+    if (typeof file.slice === 'function') {
+      return file.slice(start, end);
+    }
+    if (typeof file.webkitSlice === 'function') {
+      return file.webkitSlice(start, end);
+    }
+    if (typeof file.mozSlice === 'function') {
+      return file.mozSlice(start, end);
+    }
+    return null;
+  }
+
+  function updateUploadPanel(statusText, pct, isError) {
+    var panel = el('up-panel');
+    panel.className = isError ? 'dl-panel is-upload is-open is-error' : 'dl-panel is-upload is-open';
+    el('up-status').textContent = statusText;
+    el('up-counts').textContent = '已上传 ' + upState.doneCount + ' · 失败 ' + upState.failedCount + ' · 共 ' + upState.files.length + ' 个文件';
+    if (pct < 0) { pct = 0; }
+    if (pct > 100) { pct = 100; }
+    el('up-bar-fill').style.width = pct.toFixed(1) + '%';
+
+    var isBusy = upState.running || albumPushState.running;
+    el('btn-up-cancel').className = isBusy ? 'btn btn-danger' : 'btn btn-danger btn-hidden';
+    el('btn-up-close').className = isBusy ? 'btn btn-subtle btn-hidden' : 'btn btn-subtle';
+    el('btn-upload').disabled = isBusy;
+    el('btn-upload-folder').disabled = isBusy;
+  }
+
+  function clearUploadStallTimer() {
+    if (upState.stallTimer) {
+      clearInterval(upState.stallTimer);
+      upState.stallTimer = null;
+    }
+  }
+
+  function formatUploadHttpError(xhr) {
+    var msg = 'HTTP ' + String(xhr.status || 0);
+    try {
+      var data = JSON.parse(xhr.responseText || '{}');
+      if (data && data.error) {
+        msg += ': ' + String(data.error);
+      }
+    } catch (e) {}
+    return msg;
+  }
+
+  function isIgnoredUploadFileName(fileName) {
+    var name = String(fileName || '');
+    var lower = name.toLowerCase();
+    if (!name || name.charAt(0) === '.') { return true; }
+    if (lower === 'thumbs.db' || lower === 'desktop.ini') { return true; }
+    return false;
+  }
+
+  function joinRelFolder(base, sub) {
+    var a = trimStr(String(base || '')).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    var b = trimStr(String(sub || '')).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (a && b) { return a + '/' + b; }
+    return a || b || '';
+  }
+
+  function getDirFromRelPath(relPath) {
+    var norm = String(relPath || '').replace(/\\/g, '/');
+    while (norm.charAt(0) === '/') { norm = norm.slice(1); }
+    var idx = norm.lastIndexOf('/');
+    return idx > 0 ? norm.slice(0, idx) : '';
+  }
+
+  function dataUrlToBlob(dataUrl, mime) {
+    var comma = dataUrl.indexOf(',');
+    if (comma < 0 || typeof window.atob !== 'function' || typeof window.Uint8Array !== 'function' || typeof window.Blob !== 'function') {
+      return null;
+    }
+    var bin = window.atob(dataUrl.slice(comma + 1));
+    var bytes = new window.Uint8Array(bin.length);
+    var i;
+    for (i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    try {
+      return new window.Blob([bytes], { type: mime });
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function transcodeLegacyImageIfNeeded(file, rawName, hostKind, done) {
+    if (hostKind !== 'ios7' || !/\.(webp|avif)$/i.test(rawName)) {
+      done(file, rawName);
+      return;
+    }
+    if (typeof window.FileReader !== 'function' || typeof window.Image !== 'function' || !document.createElement) {
+      done(file, rawName);
+      return;
+    }
+    try {
+      var reader = new window.FileReader();
+      reader.onload = function () {
+        var img = new window.Image();
+        img.onload = function () {
+          try {
+            var canvas = document.createElement('canvas');
+            var w = img.naturalWidth || img.width || 0;
+            var h = img.naturalHeight || img.height || 0;
+            if (w <= 0 || h <= 0) {
+              done(file, rawName);
+              return;
+            }
+            canvas.width = w;
+            canvas.height = h;
+            var ctx = canvas.getContext('2d');
+            if (!ctx) {
+              done(file, rawName);
+              return;
+            }
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+            var jpegUrl = canvas.toDataURL('image/jpeg', 0.94);
+            var blob = dataUrlToBlob(jpegUrl, 'image/jpeg');
+            if (!blob) {
+              done(file, rawName);
+              return;
+            }
+            var jpgName = rawName.replace(/\.(webp|avif)$/i, '.jpg');
+            done(blob, jpgName);
+          } catch (e) {
+            done(file, rawName);
+          }
+        };
+        img.onerror = function () { done(file, rawName); };
+        img.src = String(reader.result || '');
+      };
+      reader.onerror = function () { done(file, rawName); };
+      reader.readAsDataURL(file);
+    } catch (e) {
+      done(file, rawName);
+    }
+  }
+
+  function stripMediaExtension(name) {
+    var clean = String(name || '');
+    var slash = clean.lastIndexOf('/');
+    if (slash >= 0) { clean = clean.slice(slash + 1); }
+    var dot = clean.lastIndexOf('.');
+    return dot > 0 ? clean.slice(0, dot) : clean;
+  }
+
+  function notifyIos7UploadComplete(titleText, bodyText, albumName, targetKind, videoName) {
+    if (meta.host !== 'ios7') { return; }
+    try {
+      var xhr = new XMLHttpRequest();
+      var safeTarget = targetKind === 'videos' ? 'videos' : 'photos';
+      var defaultTitle = safeTarget === 'videos' ? '视频' : '照片';
+      var url = 'api/upload-done?title=' + encodeURIComponent(titleText || defaultTitle) +
+        '&message=' + encodeURIComponent(bodyText || '') +
+        '&target=' + encodeURIComponent(safeTarget) +
+        (albumName ? ('&album=' + encodeURIComponent(albumName)) : '') +
+        (videoName ? ('&video=' + encodeURIComponent(videoName)) : '');
+      xhr.open('POST', url, true);
+      xhr.send('');
+    } catch (e) {}
+  }
+
+  function getUploadConcurrency() {
+    if (meta.host === 'ios7') {
+      return 1;
+    }
+    return UPLOAD_CONCURRENCY_WIN;
+  }
+
+  function removeActiveXhr(xhr) {
+    if (!xhr || !upState.activeXhrs) { return; }
+    var i;
+    for (i = upState.activeXhrs.length - 1; i >= 0; i--) {
+      if (upState.activeXhrs[i] === xhr) {
+        upState.activeXhrs.splice(i, 1);
+      }
+    }
+    if (upState.xhr === xhr) {
+      upState.xhr = upState.activeXhrs.length ? upState.activeXhrs[0] : null;
+    }
+  }
+
+  function sumUploadedBytes() {
+    var total = 0;
+    var k;
+    for (k in upState.fileSentBytes) {
+      if (Object.prototype.hasOwnProperty.call(upState.fileSentBytes, k)) {
+        total += Number(upState.fileSentBytes[k]) || 0;
+      }
+    }
+    return total;
+  }
+
+  function updateBatchUploadProgress(force, labelText, isError) {
+    var now = (new Date()).getTime();
+    if (!force && (now - upState.lastUiAt) < 70) {
+      return;
+    }
+    upState.lastUiAt = now;
+    var sentTotal = sumUploadedBytes();
+    var pct = 0;
+    if (upState.totalBytes > 0) {
+      pct = (sentTotal / upState.totalBytes) * 100;
+    } else if (upState.files.length > 0) {
+      pct = ((upState.doneCount + upState.failedCount) / upState.files.length) * 100;
+    }
+    var elapsedSec = upState.startedAt > 0 ? ((now - upState.startedAt) / 1000) : 0;
+    var speedText = (elapsedSec > 0.15 && sentTotal > 0) ? (' · ' + formatBytes(sentTotal / elapsedSec) + '/s') : '';
+    var text = labelText || ('正在上传 (' + (upState.doneCount + upState.failedCount) + ' / ' + upState.files.length + ')' + speedText);
+    if (labelText && speedText && !isError && text.indexOf('/s') < 0) {
+      text += speedText;
+    }
+    updateUploadPanel(text, pct, !!isError);
+  }
+
+  function clearImportPollTimer() {
+    upState.importPollSeq++;
+    if (upState.importPollTimer) {
+      clearTimeout(upState.importPollTimer);
+      upState.importPollTimer = null;
+    }
+  }
+
+  function startIos7ImportStatusPolling(expectedTotal) {
+    clearImportPollTimer();
+    var seq = upState.importPollSeq;
+    var fallbackTotal = expectedTotal > 0 ? expectedTotal : 1;
+    var consecutiveErrors = 0;
+
+    function pollOnce() {
+      if (seq !== upState.importPollSeq || upState.running) { return; }
+      var xhr = new XMLHttpRequest();
+      xhr.open('GET', 'api/import-status?_=' + (new Date()).getTime(), true);
+      xhr.timeout = 8000;
+      xhr.onload = function () {
+        if (seq !== upState.importPollSeq || upState.running) { return; }
+        if (xhr.status < 200 || xhr.status >= 300) {
+          consecutiveErrors++;
+          if (consecutiveErrors < 6) {
+            upState.importPollTimer = setTimeout(pollOnce, 800);
+          }
+          return;
+        }
+        consecutiveErrors = 0;
+        var d = null;
+        try { d = JSON.parse(xhr.responseText || '{}'); } catch (e) { d = null; }
+        if (!d || !d.ok) {
+          upState.importPollTimer = setTimeout(pollOnce, 800);
+          return;
+        }
+        var pending = Number(d.pending) || 0;
+        var batchTotal = (typeof d.batchTotal === 'number' && d.batchTotal > 0) ? d.batchTotal : fallbackTotal;
+        var batchDone = (typeof d.batchDone === 'number') ? d.batchDone : -1;
+        var batchFailed = (typeof d.batchFailed === 'number') ? d.batchFailed : 0;
+        var completed = batchDone >= 0 ? (batchDone + batchFailed) : Math.max(0, batchTotal - pending);
+        if (completed > batchTotal) { completed = batchTotal; }
+        if (completed < 0) { completed = 0; }
+        var pct = batchTotal > 0 ? ((completed / batchTotal) * 100) : 100;
+
+        if (pending > 0) {
+          updateUploadPanel('正在写入照片库 ' + completed + '/' + batchTotal, pct, false);
+          el('up-counts').textContent = '已入库 ' + completed + ' · 队列剩余 ' + pending + ' · 共 ' + batchTotal + ' 个文件';
+          upState.importPollTimer = setTimeout(pollOnce, 500);
+          return;
+        }
+
+        clearImportPollTimer();
+        if (batchFailed > 0) {
+          var errTail = d.lastError ? (' · 原因：' + d.lastError) : '';
+          var okNum = batchDone >= 0 ? batchDone : Math.max(0, batchTotal - batchFailed);
+          updateUploadPanel('照片库写入结束：成功 ' + okNum + ' 个，失败 ' + batchFailed + ' 个' + errTail, 100, true);
+          el('up-counts').textContent = '已入库 ' + okNum + ' · 失败 ' + batchFailed + ' · 共 ' + batchTotal + ' 个文件';
+        } else {
+          updateUploadPanel('全部 ' + batchTotal + ' 个文件已写入照片库（系统通知已发送）', 100, false);
+          el('up-counts').textContent = '已入库 ' + batchTotal + ' · 失败 0 · 共 ' + batchTotal + ' 个文件';
+        }
+        fetchFileList(false);
+        var syncedModal = el('synced-modal');
+        if (syncedModal && syncedModal.className.indexOf('is-open') >= 0) {
+          fetchSyncedAlbums(false);
+        }
+      };
+      xhr.onerror = xhr.ontimeout = function () {
+        if (seq !== upState.importPollSeq || upState.running) { return; }
+        consecutiveErrors++;
+        if (consecutiveErrors < 6) {
+          upState.importPollTimer = setTimeout(pollOnce, 800);
+        }
+      };
+      try {
+        xhr.send(null);
+      } catch (e) {}
+    }
+
+    updateUploadPanel('正在写入照片库 0/' + fallbackTotal, 0, false);
+    el('up-counts').textContent = '已传完 ' + fallbackTotal + ' 个文件，正在排队写入照片库...';
+    upState.importPollTimer = setTimeout(pollOnce, 200);
+  }
+
+  function finishUploadQueue() {
+    clearUploadStallTimer();
+    upState.running = false;
+    upState.xhr = null;
+    upState.activeXhrs = [];
+    upState.inFlight = 0;
+    var total = upState.files.length;
+    var summary = '';
+    var hasError = false;
+    var shouldPollIos7Import = false;
+    if (upState.cancelled) {
+      updateUploadPanel('已取消上传（已完成 ' + upState.doneCount + ' / ' + total + '）', (upState.doneCount / (total || 1)) * 100, true);
+    } else if (upState.failedCount > 0) {
+      hasError = true;
+      var errTail = upState.lastError ? (' · 原因：' + upState.lastError) : '';
+      summary = '上传结束：成功 ' + upState.doneCount + ' 个，失败 ' + upState.failedCount + ' 个' + errTail;
+      updateUploadPanel(summary, 100, true);
+    } else if (meta.host === 'ios7' && upState.queuedCount > 0) {
+      shouldPollIos7Import = true;
+      summary = '正在写入照片库 0/' + upState.queuedCount;
+      updateUploadPanel(summary, 0, false);
+    } else if (meta.host === 'ios7' && (upState.photosCount > 0 || upState.videosCount > 0)) {
+      var parts = [];
+      if (upState.photosCount > 0) { parts.push('照片 App ' + upState.photosCount); }
+      if (upState.videosCount > 0) { parts.push('视频 App ' + upState.videosCount); }
+      if (upState.filesCount > 0) { parts.push('共享目录 ' + upState.filesCount); }
+      summary = '全部 ' + total + ' 个文件已处理（' + parts.join('，') + '）';
+      updateUploadPanel(summary, 100, false);
+    } else {
+      var totalElapsed = upState.startedAt > 0 ? (((new Date()).getTime() - upState.startedAt) / 1000) : 0;
+      var avgSpeed = (totalElapsed > 0.1 && upState.totalBytes > 0) ? (' · 平均 ' + formatBytes(upState.totalBytes / totalElapsed) + '/s') : '';
+      summary = '全部 ' + total + ' 个文件已写入共享目录' + avgSpeed;
+      updateUploadPanel(summary, 100, false);
+    }
+    if (meta.host === 'ios7' && !upState.cancelled && total > 0 && summary) {
+      if (hasError) {
+        if (upState.videosCount > 0 && upState.photosCount === 0) {
+          var errVideo = upState.uploadedVideos.length > 0 ? upState.uploadedVideos[0] : '';
+          notifyIos7UploadComplete('视频', summary, '', 'videos', errVideo);
+        } else {
+          var errAlbum = upState.uploadedAlbums.length > 0 ? upState.uploadedAlbums[0] : '';
+          notifyIos7UploadComplete('照片', summary, errAlbum, 'photos', '');
+        }
+      } else {
+        var sentAny = false;
+        if (upState.uploadedAlbums.length > 0 || upState.photosCount > 0) {
+          var photoAlbum = '';
+          var photoBody = '';
+          if (upState.uploadedAlbums.length === 1) {
+            photoAlbum = upState.uploadedAlbums[0];
+            photoBody = photoAlbum + '相簿已上传';
+          } else if (upState.uploadedAlbums.length > 1) {
+            photoAlbum = upState.uploadedAlbums[0];
+            photoBody = upState.uploadedAlbums[0] + '等' + upState.uploadedAlbums.length + '个相簿已上传';
+          } else {
+            photoBody = '照片已上传（' + upState.photosCount + '张）';
+          }
+          notifyIos7UploadComplete('照片', photoBody, photoAlbum, 'photos', '');
+          sentAny = true;
+        }
+        if (upState.videosCount > 0) {
+          var firstVideo = upState.uploadedVideos.length > 0 ? upState.uploadedVideos[0] : '';
+          var firstVideoTitle = firstVideo ? stripMediaExtension(firstVideo) : '';
+          var videoBody = '';
+          if (upState.videosCount === 1 && firstVideoTitle) {
+            videoBody = firstVideoTitle + ' 已导入视频';
+          } else if (firstVideoTitle) {
+            videoBody = firstVideoTitle + ' 等' + upState.videosCount + '个视频已上传';
+          } else {
+            videoBody = '视频已上传（' + upState.videosCount + '个）';
+          }
+          notifyIos7UploadComplete('视频', videoBody, '', 'videos', firstVideo);
+          sentAny = true;
+        }
+        if (!sentAny) {
+          notifyIos7UploadComplete('照片', summary, '', 'photos', '');
+        }
+      }
+    }
+    if (shouldPollIos7Import) {
+      startIos7ImportStatusPolling(upState.queuedCount);
+    } else {
+      fetchFileList(false);
+    }
+  }
+
+  function pumpUploadPool() {
+    if (!upState.running) { return; }
+    if (upState.cancelled) {
+      if (upState.inFlight <= 0) {
+        finishUploadQueue();
+      }
+      return;
+    }
+    var concurrency = getUploadConcurrency();
+    while (upState.inFlight < concurrency && upState.index < upState.files.length) {
+      var nextIdx = upState.index;
+      upState.index++;
+      upState.inFlight++;
+      uploadEntryAt(nextIdx);
+    }
+    if (upState.inFlight <= 0 && upState.index >= upState.files.length) {
+      finishUploadQueue();
+    }
+  }
+
+  function uploadEntryAt(entryIdx) {
+    if (upState.cancelled || !upState.running) {
+      upState.inFlight--;
+      pumpUploadPool();
+      return;
+    }
+
+    var totalFiles = upState.files.length;
+    var entry = upState.files[entryIdx];
+    var origFile = entry.file || entry;
+    var origName = entry.name || origFile.name || ('upload_' + (entryIdx + 1) + '.bin');
+    var entryFolder = typeof entry.relFolder === 'string' ? entry.relFolder : (upState.targetFolder || '');
+    var fileNum = entryIdx + 1;
+    var hostKind = meta.host || '';
+    var finishedEntry = false;
+
+    function completeEntry(succeeded, errReason) {
+      if (finishedEntry) { return; }
+      finishedEntry = true;
+      if (succeeded) {
+        upState.doneCount++;
+      } else if (!upState.cancelled) {
+        upState.lastError = errReason || '上传失败';
+        upState.failedCount++;
+      }
+      upState.inFlight--;
+      if (upState.inFlight < 0) { upState.inFlight = 0; }
+      updateBatchUploadProgress(true, '', false);
+      pumpUploadPool();
+    }
+
+    transcodeLegacyImageIfNeeded(origFile, origName, hostKind, function (file, rawName) {
+      if (upState.cancelled || !upState.running) {
+        completeEntry(false, '');
+        return;
+      }
+
+      var totalBytes = typeof file.size === 'number' ? file.size : 0;
+      var origBytes = typeof origFile.size === 'number' ? origFile.size : 0;
+      if (totalBytes !== origBytes) {
+        upState.totalBytes += (totalBytes - origBytes);
+      }
+      var preferStream = (hostKind === 'node' || hostKind === 'wsh');
+      var useChunked = !preferStream && totalBytes > UPLOAD_CHUNK_BYTES_IOS7 && sliceBlob(file, 0, 1) !== null;
+      var resolvedName = rawName;
+      var offset = 0;
+      var fileStallTimer = null;
+
+      function clearFileStall() {
+        if (fileStallTimer) {
+          clearInterval(fileStallTimer);
+          fileStallTimer = null;
+        }
+      }
+
+      function handleAttemptFailure(reason, attempt, canRetry, xhr) {
+        clearFileStall();
+        removeActiveXhr(xhr);
+        if (!upState.running || upState.cancelled) {
+          completeEntry(false, '');
+          return;
+        }
+        if (canRetry && attempt < UPLOAD_MAX_RETRIES) {
+          var nextAttempt = attempt + 1;
+          updateBatchUploadProgress(
+            true,
+            '上传遇到问题（' + reason + '），正在重试 ' + nextAttempt + '/' + UPLOAD_MAX_RETRIES + ': ' + resolvedName,
+            true
+          );
+          setTimeout(function () {
+            if (upState.running && !upState.cancelled) {
+              sendNextChunk(nextAttempt);
+            } else {
+              completeEntry(false, '');
+            }
+          }, 500);
+          return;
+        }
+        completeEntry(false, reason);
+      }
+
+      function sendPreparedPayload(payload, chunkLen, isAppend, isFinal, attempt) {
+        if (upState.cancelled || !upState.running) {
+          completeEntry(false, '');
+          return;
+        }
+
+        var folderHint = entryFolder ? (entryFolder + '/') : '';
+        updateBatchUploadProgress(
+          false,
+          '正在上传 ' + fileNum + ' / ' + totalFiles + ': ' + folderHint + resolvedName,
+          false
+        );
+
+        var url = 'api/upload?name=' + encodeURIComponent(resolvedName) +
+          '&folder=' + encodeURIComponent(entryFolder) +
+          '&append=' + (isAppend ? '1' : '0') +
+          '&final=' + (isFinal ? '1' : '0');
+
+        var xhr = new XMLHttpRequest();
+        var lastProgressAt = (new Date()).getTime();
+        var lastLoaded = 0;
+        var wasStalled = false;
+        var waitingMediaCommit = false;
+        var canRetry = !useChunked || offset === 0;
+
+        upState.activeXhrs.push(xhr);
+        if (!upState.xhr) { upState.xhr = xhr; }
+        xhr.open('POST', url, true);
+        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+
+        clearFileStall();
+        fileStallTimer = setInterval(function () {
+          if (!upState.running || upState.cancelled) {
+            clearFileStall();
+            return;
+          }
+          var now = (new Date()).getTime();
+          var limit = waitingMediaCommit ? Math.max(UPLOAD_STALL_TIMEOUT_MS, 45000) : UPLOAD_STALL_TIMEOUT_MS;
+          if (now - lastProgressAt > limit) {
+            wasStalled = true;
+            clearFileStall();
+            try { xhr.abort(); } catch (e) {}
+          }
+        }, 2000);
+
+        if (xhr.upload) {
+          xhr.upload.onprogress = function (evt) {
+            if (!upState.running || upState.cancelled) { return; }
+            if (evt && evt.lengthComputable && totalBytes > 0) {
+              if (evt.loaded > lastLoaded) {
+                lastLoaded = evt.loaded;
+                lastProgressAt = (new Date()).getTime();
+              }
+              upState.fileSentBytes[entryIdx] = Math.min(offset + evt.loaded, totalBytes);
+              updateBatchUploadProgress(false, '', false);
+            }
+          };
+          xhr.upload.onload = function () {
+            if (!upState.running || upState.cancelled) { return; }
+            upState.fileSentBytes[entryIdx] = Math.min(offset + chunkLen, totalBytes);
+            if (hostKind === 'ios7' && isFinal) {
+              waitingMediaCommit = true;
+              lastProgressAt = (new Date()).getTime();
+              updateBatchUploadProgress(false, '已传输 ' + fileNum + ' / ' + totalFiles + ': ' + folderHint + resolvedName + '，正在入队...', false);
+            }
+          };
+        }
+
+        xhr.onload = function () {
+          clearFileStall();
+          removeActiveXhr(xhr);
+          if (!upState.running || upState.cancelled) {
+            completeEntry(false, '');
+            return;
+          }
+          if (xhr.status >= 200 && xhr.status < 300) {
+            var targetKind = '';
+            var respAlbum = '';
+            var isQueued = false;
+            try {
+              var resp = JSON.parse(xhr.responseText || '{}');
+              if (resp && resp.fileName) {
+                resolvedName = String(resp.fileName);
+              }
+              if (resp && resp.target) {
+                targetKind = String(resp.target);
+              }
+              if (resp && resp.album) {
+                respAlbum = String(resp.album);
+              }
+              if (resp && resp.queued) {
+                isQueued = true;
+              }
+            } catch (e) {}
+
+            offset += chunkLen;
+            upState.fileSentBytes[entryIdx] = Math.min(offset, totalBytes);
+            if (useChunked && offset < totalBytes) {
+              sendNextChunk(0);
+              return;
+            }
+            if (isQueued) { upState.queuedCount++; }
+            if (targetKind === 'photos') { upState.photosCount++; }
+            else if (targetKind === 'videos') {
+              upState.videosCount++;
+              if (resolvedName) {
+                var videoExists = false;
+                var vi;
+                for (vi = 0; vi < upState.uploadedVideos.length; vi++) {
+                  if (upState.uploadedVideos[vi] === resolvedName) {
+                    videoExists = true;
+                    break;
+                  }
+                }
+                if (!videoExists) {
+                  upState.uploadedVideos.push(resolvedName);
+                }
+              }
+            }
+            else { upState.filesCount++; }
+            var finalAlbum = respAlbum || (targetKind === 'photos' && entryFolder ? entryFolder : '');
+            if (finalAlbum) {
+              var albumExists = false;
+              var ai;
+              for (ai = 0; ai < upState.uploadedAlbums.length; ai++) {
+                if (upState.uploadedAlbums[ai] === finalAlbum) {
+                  albumExists = true;
+                  break;
+                }
+              }
+              if (!albumExists) {
+                upState.uploadedAlbums.push(finalAlbum);
+              }
+            }
+            completeEntry(true, '');
+          } else {
+            handleAttemptFailure(formatUploadHttpError(xhr), attempt, canRetry && !waitingMediaCommit, xhr);
+          }
+        };
+
+        xhr.onerror = function () {
+          handleAttemptFailure('网络连接中断', attempt, canRetry && !waitingMediaCommit, xhr);
+        };
+
+        xhr.onabort = function () {
+          clearFileStall();
+          removeActiveXhr(xhr);
+          if (wasStalled && upState.running && !upState.cancelled) {
+            handleAttemptFailure('传输停滞超时', attempt, canRetry && !waitingMediaCommit, xhr);
+            return;
+          }
+          completeEntry(false, '');
+        };
+
+        try {
+          xhr.send(payload);
+        } catch (err) {
+          handleAttemptFailure('发送失败', attempt, canRetry && !waitingMediaCommit, xhr);
+        }
+      }
+
+      function sendNextChunk(attempt) {
+        if (upState.cancelled || !upState.running) {
+          completeEntry(false, '');
+          return;
+        }
+        var isAppend = useChunked && offset > 0;
+        var end = useChunked ? Math.min(offset + UPLOAD_CHUNK_BYTES_IOS7, totalBytes) : totalBytes;
+        var isFinal = !useChunked || end >= totalBytes;
+        var chunkLen = useChunked ? (end - offset) : totalBytes;
+        if (!useChunked) {
+          sendPreparedPayload(file, chunkLen, false, true, attempt);
+          return;
+        }
+        var blobSlice = sliceBlob(file, offset, end);
+        sendPreparedPayload(blobSlice || file, chunkLen, isAppend, isFinal, attempt);
+      }
+
+      sendNextChunk(0);
+    });
+  }
+
+  function startUploadEntries(entries) {
+    if (upState.running || !entries || !entries.length) { return; }
+    var arr = [];
+    var totalBytes = 0;
+    var i;
+    for (i = 0; i < entries.length; i++) {
+      var item = entries[i];
+      if (!item || !item.file) { continue; }
+      var name = item.name || item.file.name || ('upload_' + (arr.length + 1) + '.bin');
+      if (item.relFolder && isIgnoredUploadFileName(name)) { continue; }
+      var relFolder = joinRelFolder(activeFolder || '', item.relFolder || '');
+      totalBytes += (typeof item.file.size === 'number' ? item.file.size : 0);
+      arr.push({
+        file: item.file,
+        name: name,
+        relFolder: relFolder,
+        sortKey: (relFolder ? (relFolder + '/') : '') + name
+      });
+    }
+    if (!arr.length) { return; }
+
+    arr.sort(function (a, b) {
+      return compareNatural(a.sortKey, b.sortKey);
+    });
+
+    clearUploadStallTimer();
+    clearImportPollTimer();
+    upState.running = true;
+    upState.cancelled = false;
+    upState.files = arr;
+    upState.index = 0;
+    upState.doneCount = 0;
+    upState.failedCount = 0;
+    upState.photosCount = 0;
+    upState.videosCount = 0;
+    upState.filesCount = 0;
+    upState.queuedCount = 0;
+    upState.uploadedAlbums = [];
+    upState.uploadedVideos = [];
+    upState.targetFolder = activeFolder || '';
+    upState.xhr = null;
+    upState.activeXhrs = [];
+    upState.inFlight = 0;
+    upState.totalBytes = totalBytes;
+    upState.fileSentBytes = {};
+    upState.lastUiAt = 0;
+    upState.startedAt = (new Date()).getTime();
+    upState.lastError = '';
+    updateBatchUploadProgress(true, '准备上传 ' + arr.length + ' 个文件...', false);
+    pumpUploadPool();
+  }
+
+  function startUploadFiles(fileList) {
+    if (upState.running || !fileList || !fileList.length) { return; }
+    var entries = [];
+    var i;
+    for (i = 0; i < fileList.length; i++) {
+      var f = fileList[i];
+      if (!f) { continue; }
+      var relDir = '';
+      if (f.webkitRelativePath) {
+        relDir = getDirFromRelPath(f.webkitRelativePath);
+      }
+      entries.push({
+        file: f,
+        name: f.name || ('upload_' + (entries.length + 1) + '.bin'),
+        relFolder: relDir
+      });
+    }
+    startUploadEntries(entries);
+  }
+
+  function cancelUploadQueue() {
+    if (!upState.running) { return; }
+    clearUploadStallTimer();
+    upState.cancelled = true;
+    var active = upState.activeXhrs ? upState.activeXhrs.slice(0) : [];
+    if (active.length > 0) {
+      var i;
+      for (i = 0; i < active.length; i++) {
+        try { active[i].abort(); } catch (e) {}
+      }
+    } else if (upState.xhr) {
+      try { upState.xhr.abort(); } catch (e) {}
+    } else {
+      finishUploadQueue();
+    }
+  }
+
+  // ===== iPad Local Album Picker & Push ("上传相簿") =====
+  function updateAlbumPushPanel(statusText, countsText, pct, isError) {
+    var panel = el('up-panel');
+    panel.className = isError ? 'dl-panel is-upload is-open is-error' : 'dl-panel is-upload is-open';
+    el('up-status').textContent = statusText;
+    el('up-counts').textContent = countsText;
+    if (pct < 0) { pct = 0; }
+    if (pct > 100) { pct = 100; }
+    el('up-bar-fill').style.width = pct.toFixed(1) + '%';
+
+    var isBusy = upState.running || albumPushState.running;
+    el('btn-up-cancel').className = isBusy ? 'btn btn-danger' : 'btn btn-danger btn-hidden';
+    el('btn-up-close').className = isBusy ? 'btn btn-subtle btn-hidden' : 'btn btn-subtle';
+    el('btn-upload').disabled = isBusy;
+    el('btn-upload-folder').disabled = isBusy;
+  }
+
+  function clearAlbumPollTimer() {
+    if (albumPushState.pollTimer) {
+      clearInterval(albumPushState.pollTimer);
+      albumPushState.pollTimer = null;
+    }
+  }
+
+  function setAlbumPickerMsg(text, isError) {
+    var msgEl = el('album-picker-msg');
+    if (!msgEl) { return; }
+    msgEl.className = isError ? 'album-msg is-error' : 'album-msg';
+    msgEl.textContent = text;
+  }
+
+  function countSelectedAlbums() {
+    var n = 0;
+    var k;
+    for (k in albumPickerState.selected) {
+      if (Object.prototype.hasOwnProperty.call(albumPickerState.selected, k) && albumPickerState.selected[k]) {
+        n++;
+      }
+    }
+    return n;
+  }
+
+  function updateAlbumStartButton() {
+    var btn = el('btn-album-start');
+    if (!btn) { return; }
+    var c = countSelectedAlbums();
+    btn.disabled = c === 0;
+    btn.textContent = c > 0 ? ('开始上传所选相簿 (' + c + ')') : '开始上传所选相簿';
+  }
+
+  function renderAlbumPickerList() {
+    var listEl = el('album-picker-list');
+    if (!listEl) { return; }
+    listEl.innerHTML = '';
+    var i;
+    for (i = 0; i < albumPickerState.albums.length; i++) {
+      (function (alb) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        var selected = !!albumPickerState.selected[alb.id];
+        btn.className = selected ? 'album-item is-selected' : 'album-item';
+
+        var nameSpan = document.createElement('span');
+        nameSpan.className = 'album-name';
+        nameSpan.textContent = (selected ? '✓ ' : '') + alb.name + (alb.isCameraRoll ? '（相机胶卷）' : '');
+
+        var countSpan = document.createElement('span');
+        countSpan.className = 'album-count';
+        countSpan.textContent = String(alb.count || 0) + ' 项';
+
+        btn.appendChild(nameSpan);
+        btn.appendChild(countSpan);
+        btn.onclick = function () {
+          if (albumPickerState.selected[alb.id]) {
+            delete albumPickerState.selected[alb.id];
+          } else {
+            albumPickerState.selected[alb.id] = true;
+          }
+          renderAlbumPickerList();
+          updateAlbumStartButton();
+        };
+        listEl.appendChild(btn);
+      }(albumPickerState.albums[i]));
+    }
+    updateAlbumStartButton();
+  }
+
+  function openAlbumPicker() {
+    if (upState.running || albumPushState.running) { return; }
+    albumPickerState.albums = [];
+    albumPickerState.selected = {};
+    el('album-picker').className = 'album-mask is-open';
+    el('album-picker-list').innerHTML = '';
+    el('btn-album-retry').className = 'btn btn-subtle btn-hidden';
+    el('btn-album-fallback').className = 'btn btn-subtle btn-hidden';
+    updateAlbumStartButton();
+    loadLocalIpadAlbums();
+  }
+
+  function closeAlbumPicker() {
+    el('album-picker').className = 'album-mask';
+  }
+
+  function loadLocalIpadAlbums() {
+    setAlbumPickerMsg('正在读取 iPad 本机相簿列表...', false);
+    el('album-picker-list').innerHTML = '';
+    el('btn-album-retry').className = 'btn btn-subtle btn-hidden';
+    el('btn-album-fallback').className = 'btn btn-subtle btn-hidden';
+    updateAlbumStartButton();
+
+    var done = false;
+    var xhr = new XMLHttpRequest();
+    var timer = setTimeout(function () {
+      if (done) { return; }
+      done = true;
+      try { xhr.abort(); } catch (e) {}
+      showDaemonUnavailable();
+    }, 4000);
+
+    function showDaemonUnavailable() {
+      setAlbumPickerMsg(
+        '未检测到 iPad 本机 Transfer 服务，请先返回桌面点击 Transfer 图标（亮绿灯）开启后再点重试。',
+        true
+      );
+      el('btn-album-retry').className = 'btn btn-subtle';
+      el('btn-album-fallback').className = 'btn btn-subtle';
+    }
+
+    xhr.open('GET', LOCAL_IOS7_DAEMON + '/api/local-albums?t=' + (new Date().getTime()), true);
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4 || done) { return; }
+      done = true;
+      clearTimeout(timer);
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          var data = JSON.parse(xhr.responseText || '{}');
+          if (data && data.ok && data.albums && Object.prototype.toString.call(data.albums) === '[object Array]') {
+            albumPickerState.albums = data.albums;
+            albumPickerState.selected = {};
+            if (data.albums.length === 0) {
+              setAlbumPickerMsg('未找到可读取的非空相簿，请确认「隐私 → 照片」已授权或改用系统照片选择。', true);
+              el('btn-album-retry').className = 'btn btn-subtle';
+              el('btn-album-fallback').className = 'btn btn-subtle';
+            } else {
+              setAlbumPickerMsg('点击下方相簿可多选，所选相簿将按原目录名逐项上传至当前共享目录。', false);
+              renderAlbumPickerList();
+            }
+            return;
+          }
+          setAlbumPickerMsg('读取本机相簿失败：' + ((data && data.error) ? String(data.error) : '返回数据无效'), true);
+          el('btn-album-retry').className = 'btn btn-subtle';
+          el('btn-album-fallback').className = 'btn btn-subtle';
+        } catch (e) {
+          showDaemonUnavailable();
+        }
+      } else {
+        showDaemonUnavailable();
+      }
+    };
+    xhr.onerror = function () {
+      if (done) { return; }
+      done = true;
+      clearTimeout(timer);
+      showDaemonUnavailable();
+    };
+    try {
+      xhr.send();
+    } catch (e) {
+      if (!done) {
+        done = true;
+        clearTimeout(timer);
+        showDaemonUnavailable();
+      }
+    }
+  }
+
+  function finishAlbumPushQueue() {
+    clearAlbumPollTimer();
+    albumPushState.running = false;
+    var totalAlbums = albumPushState.queue.length;
+    var countsText = '已完成相簿 ' + Math.min(albumPushState.index, totalAlbums) + ' / ' + totalAlbums +
+      ' · 成功文件 ' + albumPushState.totalFilesDone + ' · 失败 ' + albumPushState.totalFilesFailed;
+    if (albumPushState.cancelled) {
+      updateAlbumPushPanel('已取消相簿上传', countsText, (albumPushState.index / (totalAlbums || 1)) * 100, true);
+    } else if (albumPushState.totalFilesFailed > 0 || albumPushState.lastError) {
+      var errTail = albumPushState.lastError ? (' · ' + albumPushState.lastError) : '';
+      updateAlbumPushPanel('相簿上传结束（有失败项）' + errTail, countsText, 100, true);
+    } else {
+      updateAlbumPushPanel('全部 ' + totalAlbums + ' 个相簿已上传至共享目录', countsText, 100, false);
+    }
+    fetchFileList(false);
+  }
+
+  function pollLocalAlbumPush() {
+    if (!albumPushState.running) {
+      clearAlbumPollTimer();
+      return;
+    }
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', LOCAL_IOS7_DAEMON + '/api/push-status?t=' + (new Date().getTime()), true);
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4 || !albumPushState.running) { return; }
+      if (xhr.status < 200 || xhr.status >= 300) { return; }
+      try {
+        var st = JSON.parse(xhr.responseText || '{}');
+        if (!st || !st.ok) { return; }
+        var totalAlbums = albumPushState.queue.length;
+        var curAlbum = albumPushState.queue[albumPushState.index];
+        var albumLabel = st.albumName || (curAlbum ? curAlbum.name : '');
+        var albTotal = Number(st.total) || 0;
+        var albDone = Number(st.done) || 0;
+        var albFailed = Number(st.failed) || 0;
+        var curBytes = Number(st.currentBytesSent) || 0;
+        var curTotal = Number(st.currentBytesTotal) || 0;
+        var fileFrac = curTotal > 0 ? Math.min(1, curBytes / curTotal) : 0;
+        var albFrac = albTotal > 0 ? Math.min(1, (albDone + albFailed + fileFrac) / albTotal) : 0;
+        var overallPct = ((albumPushState.index + albFrac) / (totalAlbums || 1)) * 100;
+        var statusMsg = '正在上传相簿 ' + (albumPushState.index + 1) + ' / ' + totalAlbums + '「' + albumLabel + '」';
+        if (st.currentName) {
+          statusMsg += ': ' + st.currentName + ' (' + formatBytes(curBytes) + ' / ' + formatBytes(curTotal) + ')';
+        }
+        var countsMsg = '本相簿 ' + (albDone + albFailed) + ' / ' + albTotal +
+          ' · 累计成功 ' + (albumPushState.totalFilesDone + albDone) +
+          ' · 失败 ' + (albumPushState.totalFilesFailed + albFailed);
+        updateAlbumPushPanel(statusMsg, countsMsg, overallPct, false);
+
+        if (!st.running && st.finished) {
+          clearAlbumPollTimer();
+          albumPushState.totalFilesDone += albDone;
+          albumPushState.totalFilesFailed += albFailed;
+          if (st.lastError) { albumPushState.lastError = String(st.lastError); }
+          if (st.cancelled || albumPushState.cancelled) {
+            albumPushState.cancelled = true;
+            finishAlbumPushQueue();
+            return;
+          }
+          albumPushState.index++;
+          pushNextSelectedAlbum();
+        }
+      } catch (e) {}
+    };
+    try { xhr.send(); } catch (e) {}
+  }
+
+  function pushNextSelectedAlbum() {
+    clearAlbumPollTimer();
+    if (albumPushState.cancelled || !albumPushState.running) {
+      finishAlbumPushQueue();
+      return;
+    }
+    if (albumPushState.index >= albumPushState.queue.length) {
+      finishAlbumPushQueue();
+      return;
+    }
+    var album = albumPushState.queue[albumPushState.index];
+    var totalAlbums = albumPushState.queue.length;
+    var targetOrigin = window.location.protocol + '//' + window.location.host;
+    updateAlbumPushPanel(
+      '正在启动相簿 ' + (albumPushState.index + 1) + ' / ' + totalAlbums + '「' + album.name + '」...',
+      '累计成功 ' + albumPushState.totalFilesDone + ' · 失败 ' + albumPushState.totalFilesFailed,
+      (albumPushState.index / (totalAlbums || 1)) * 100,
+      false
+    );
+
+    var url = LOCAL_IOS7_DAEMON + '/api/push-album?albumUrl=' + encodeURIComponent(album.id) +
+      '&albumName=' + encodeURIComponent(album.name) +
+      '&target=' + encodeURIComponent(targetOrigin) +
+      '&baseFolder=' + encodeURIComponent(activeFolder || '');
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', url, true);
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4 || !albumPushState.running) { return; }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        albumPushState.pollTimer = setInterval(pollLocalAlbumPush, 600);
+        pollLocalAlbumPush();
+      } else {
+        var msg = 'HTTP ' + String(xhr.status || 0);
+        try {
+          var data = JSON.parse(xhr.responseText || '{}');
+          if (data && data.error) { msg += ': ' + String(data.error); }
+        } catch (e) {}
+        albumPushState.lastError = '启动相簿「' + album.name + '」失败 (' + msg + ')';
+        albumPushState.totalFilesFailed += Number(album.count) || 1;
+        albumPushState.index++;
+        pushNextSelectedAlbum();
+      }
+    };
+    xhr.onerror = function () {
+      if (!albumPushState.running) { return; }
+      albumPushState.lastError = '无法连接 iPad 本机 Transfer 服务';
+      albumPushState.totalFilesFailed += Number(album.count) || 1;
+      finishAlbumPushQueue();
+    };
+    try { xhr.send(''); } catch (e) {
+      albumPushState.lastError = '发送相簿上传请求失败';
+      finishAlbumPushQueue();
+    }
+  }
+
+  function startSelectedAlbumPush() {
+    if (upState.running || albumPushState.running) { return; }
+    var selectedQueue = [];
+    var i;
+    for (i = 0; i < albumPickerState.albums.length; i++) {
+      var alb = albumPickerState.albums[i];
+      if (albumPickerState.selected[alb.id]) {
+        selectedQueue.push(alb);
+      }
+    }
+    if (!selectedQueue.length) { return; }
+    closeAlbumPicker();
+    clearAlbumPollTimer();
+    albumPushState.running = true;
+    albumPushState.cancelled = false;
+    albumPushState.queue = selectedQueue;
+    albumPushState.index = 0;
+    albumPushState.totalFilesDone = 0;
+    albumPushState.totalFilesFailed = 0;
+    albumPushState.lastError = '';
+    pushNextSelectedAlbum();
+  }
+
+  function cancelAlbumPush() {
+    if (!albumPushState.running) { return; }
+    albumPushState.cancelled = true;
+    try {
+      var xhr = new XMLHttpRequest();
+      xhr.open('POST', LOCAL_IOS7_DAEMON + '/api/push-cancel', true);
+      xhr.send('');
+    } catch (e) {}
+    finishAlbumPushQueue();
+  }
+
+  // ===== iOS 7 Independent Synced Photo Folders Management =====
+  function updateSyncedAlbumsButton() {
+    var syncedBtn = el('btn-synced-albums');
+    if (!syncedBtn) { return; }
+    if (meta.host === 'ios7' && meta.canWrite !== false) {
+      syncedBtn.className = 'btn btn-subtle';
+      syncedBtn.textContent = syncedAlbums.length ? ('独立照片文件夹 (' + syncedAlbums.length + ')') : '独立照片文件夹';
+    } else {
+      syncedBtn.className = 'btn btn-subtle btn-hidden';
+    }
+  }
+
+  function setSyncedAlbumsMsg(text, isError) {
+    var msgEl = el('synced-albums-msg');
+    if (!msgEl) { return; }
+    msgEl.className = isError ? 'album-msg is-error' : 'album-msg';
+    msgEl.textContent = text;
+  }
+
+  function renderSyncedAlbumsList() {
+    var listEl = el('synced-albums-list');
+    if (!listEl) { return; }
+    listEl.innerHTML = '';
+    var i;
+    for (i = 0; i < syncedAlbums.length; i++) {
+      (function (alb) {
+        var row = document.createElement('div');
+        row.className = 'synced-row';
+
+        var info = document.createElement('div');
+        info.className = 'synced-info';
+        info.appendChild(document.createTextNode(alb.name));
+
+        var sub = document.createElement('span');
+        sub.className = 'synced-meta';
+        sub.textContent = '包含 ' + String(alb.count || 0) + ' 项同步媒体（不在相机胶卷）';
+        info.appendChild(sub);
+
+        var delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'synced-del';
+        delBtn.textContent = '删除';
+        delBtn.disabled = syncedDeleting;
+        delBtn.onclick = function () {
+          requestDeleteSyncedAlbum(alb, delBtn);
+        };
+
+        row.appendChild(info);
+        row.appendChild(delBtn);
+        listEl.appendChild(row);
+      }(syncedAlbums[i]));
+    }
+  }
+
+  function fetchSyncedAlbums(updateModal) {
+    if (meta.host !== 'ios7') { return; }
+    if (updateModal) {
+      setSyncedAlbumsMsg('正在读取 iPad 独立照片文件夹...', false);
+    }
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', 'api/synced-albums?t=' + (new Date().getTime()), true);
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4) { return; }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          var data = JSON.parse(xhr.responseText || '{}');
+          if (data && data.ok && data.albums && Object.prototype.toString.call(data.albums) === '[object Array]') {
+            syncedAlbums = data.albums;
+            updateSyncedAlbumsButton();
+            var modalOpen = el('synced-albums-modal').className.indexOf('is-open') >= 0;
+            if (updateModal || modalOpen) {
+              if (syncedAlbums.length === 0) {
+                setSyncedAlbumsMsg('当前没有可管理的独立照片文件夹（同步相簿）。', false);
+              } else {
+                setSyncedAlbumsMsg('点击右侧「删除」将彻底移除该独立照片文件夹及其中的同步媒体（不影响相机胶卷）。', false);
+              }
+              renderSyncedAlbumsList();
+            }
+            return;
+          }
+        } catch (e) {}
+      }
+      if (updateModal) {
+        setSyncedAlbumsMsg('读取独立照片文件夹失败 (' + String(xhr.status || 0) + ')', true);
+      }
+    };
+    try {
+      xhr.send();
+    } catch (e) {
+      if (updateModal) {
+        setSyncedAlbumsMsg('读取独立照片文件夹请求发送失败', true);
+      }
+    }
+  }
+
+  function openSyncedAlbumsModal() {
+    el('synced-albums-modal').className = 'album-mask is-open';
+    el('synced-albums-list').innerHTML = '';
+    fetchSyncedAlbums(true);
+  }
+
+  function closeSyncedAlbumsModal() {
+    el('synced-albums-modal').className = 'album-mask';
+  }
+
+  function requestDeleteSyncedAlbum(alb, btnEl) {
+    if (syncedDeleting || !alb) { return; }
+    var label = alb.name || alb.id || '';
+    if (!window.confirm('确定要彻底删除独立照片文件夹「' + label + '」及其中的 ' + String(alb.count || 0) + ' 项同步媒体吗？此操作不影响相机胶卷，且不可恢复。')) {
+      return;
+    }
+    syncedDeleting = true;
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = '删除中...';
+    }
+    setSyncedAlbumsMsg('正在删除独立照片文件夹「' + label + '」...', false);
+
+    var url = 'api/delete-synced-album?id=' + encodeURIComponent(alb.id || '') +
+      '&name=' + encodeURIComponent(alb.name || '');
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', url, true);
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4) { return; }
+      syncedDeleting = false;
+      if (xhr.status >= 200 && xhr.status < 300) {
+        var deletedInfo = '已删除独立照片文件夹「' + label + '」';
+        try {
+          var res = JSON.parse(xhr.responseText || '{}');
+          if (res && typeof res.deletedAssets === 'number') {
+            deletedInfo += '（清理 ' + String(res.deletedAssets) + ' 项媒体）';
+          }
+        } catch (e) {}
+        setSyncedAlbumsMsg(deletedInfo, false);
+        fetchSyncedAlbums(false);
+        fetchFileList(false);
+      } else {
+        var errMsg = 'HTTP ' + String(xhr.status || 0);
+        try {
+          var errData = JSON.parse(xhr.responseText || '{}');
+          if (errData && errData.error) { errMsg += ': ' + String(errData.error); }
+        } catch (e) {}
+        setSyncedAlbumsMsg('删除失败（' + errMsg + '）', true);
+        renderSyncedAlbumsList();
+      }
+    };
+    try {
+      xhr.send('');
+    } catch (e) {
+      syncedDeleting = false;
+      setSyncedAlbumsMsg('删除请求发送失败', true);
+      renderSyncedAlbumsList();
+    }
+  }
+
+  // ===== Sequential Download All ("顺序下载全部") =====
+  function updateDownloadPanel(statusText, pct, isError) {
+    var panel = el('dl-panel');
+    panel.className = isError ? 'dl-panel is-open is-error' : 'dl-panel is-open';
+    el('dl-status').textContent = statusText;
+    el('dl-counts').textContent = '已完成 ' + dlState.doneCount + ' · 失败 ' + dlState.failed.length + ' · 共 ' + dlState.queue.length + ' 个文件';
+    if (pct < 0) { pct = 0; }
+    if (pct > 100) { pct = 100; }
+    el('dl-bar-fill').style.width = pct.toFixed(1) + '%';
+
+    el('btn-dl-cancel').className = dlState.running ? 'btn btn-danger' : 'btn btn-danger btn-hidden';
+    el('btn-dl-retry').className = (!dlState.running && dlState.failed.length > 0) ? 'btn btn-primary' : 'btn btn-primary btn-hidden';
+    el('btn-dl-close').className = dlState.running ? 'btn btn-subtle btn-hidden' : 'btn btn-subtle';
+
+    var dlAllBtn = el('btn-download-all');
+    dlAllBtn.disabled = dlState.running || !shownFiles.length;
+    if (dlState.running) {
+      dlAllBtn.textContent = '正在顺序下载 (' + Math.min(dlState.index + 1, dlState.queue.length) + '/' + dlState.queue.length + ')';
+    } else {
+      dlAllBtn.textContent = shownFiles.length ? ('顺序下载全部 (' + shownFiles.length + ')') : '顺序下载全部';
+    }
+  }
+
+  function finishSequentialDownload() {
+    dlState.running = false;
+    dlState.xhr = null;
+    if (dlState.timer) {
+      clearTimeout(dlState.timer);
+      dlState.timer = null;
+    }
+    var total = dlState.queue.length;
+    if (dlState.cancelled) {
+      updateDownloadPanel('已取消顺序下载（已完成 ' + dlState.doneCount + ' / ' + total + '）', (dlState.doneCount / (total || 1)) * 100, true);
+    } else if (dlState.failed.length > 0) {
+      updateDownloadPanel('顺序下载结束：成功 ' + dlState.doneCount + ' 个，失败 ' + dlState.failed.length + ' 个', 100, true);
+    } else {
+      updateDownloadPanel('全部 ' + total + ' 个文件已按顺序下载完成', 100, false);
+    }
+  }
+
+  function triggerBlobSave(blob, fileName) {
+    var objUrl = window.URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = objUrl;
+    a.setAttribute('download', fileName);
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function () {
+      try { window.URL.revokeObjectURL(objUrl); } catch (e) {}
+    }, 30000);
+  }
+
+  function downloadNextSequential() {
+    if (dlState.cancelled || !dlState.running) {
+      finishSequentialDownload();
+      return;
+    }
+    var total = dlState.queue.length;
+    if (dlState.index >= total) {
+      finishSequentialDownload();
+      return;
+    }
+
+    var item = dlState.queue[dlState.index];
+    var stepNum = dlState.index + 1;
+    var basePct = (dlState.index / total) * 100;
+    var stepWeight = 100 / total;
+    var sizeHint = item.size > 0 ? (' (' + formatBytes(item.size) + ')') : '';
+
+    if (useBlobMode && item.size <= BLOB_MAX_BYTES) {
+      updateDownloadPanel('正在下载 ' + stepNum + ' / ' + total + ': ' + item.fileName + sizeHint, basePct, false);
+
+      var xhr = new XMLHttpRequest();
+      dlState.xhr = xhr;
+      xhr.open('GET', item.downloadUrl, true);
+      xhr.responseType = 'blob';
+
+      xhr.onprogress = function (evt) {
+        if (!dlState.running || dlState.cancelled) { return; }
+        if (evt && evt.lengthComputable && evt.total > 0) {
+          var ratio = evt.loaded / evt.total;
+          var pctText = Math.round(ratio * 100) + '%';
+          updateDownloadPanel(
+            '正在下载 ' + stepNum + ' / ' + total + ': ' + item.fileName + ' (' + formatBytes(evt.loaded) + ' / ' + formatBytes(evt.total) + ' · ' + pctText + ')',
+            basePct + ratio * stepWeight,
+            false
+          );
+        }
+      };
+
+      xhr.onload = function () {
+        dlState.xhr = null;
+        if (!dlState.running || dlState.cancelled) {
+          finishSequentialDownload();
+          return;
+        }
+        if (xhr.status >= 200 && xhr.status < 300 && xhr.response) {
+          try {
+            triggerBlobSave(xhr.response, item.fileName);
+            dlState.doneCount++;
+          } catch (e) {
+            dlState.failed.push(item);
+          }
+        } else {
+          dlState.failed.push(item);
+        }
+        dlState.index++;
+        updateDownloadPanel('已完成 ' + stepNum + ' / ' + total + ': ' + item.fileName, (dlState.index / total) * 100, false);
+        dlState.timer = setTimeout(downloadNextSequential, 350);
+      };
+
+      xhr.onerror = function () {
+        dlState.xhr = null;
+        if (!dlState.running || dlState.cancelled) {
+          finishSequentialDownload();
+          return;
+        }
+        dlState.failed.push(item);
+        dlState.index++;
+        dlState.timer = setTimeout(downloadNextSequential, 350);
+      };
+
+      xhr.onabort = function () {
+        dlState.xhr = null;
+        finishSequentialDownload();
+      };
+
+      try {
+        xhr.send();
+      } catch (err) {
+        dlState.xhr = null;
+        dlState.failed.push(item);
+        dlState.index++;
+        dlState.timer = setTimeout(downloadNextSequential, 350);
+      }
+      return;
+    }
+
+    updateDownloadPanel('正在顺序触发下载 ' + stepNum + ' / ' + total + ': ' + item.fileName + sizeHint, basePct + stepWeight * 0.5, false);
+    var frame = el('dl-frame');
+    var advanced = false;
+
+    function advanceIframe() {
+      if (advanced) { return; }
+      advanced = true;
+      if (dlState.timer) {
+        clearTimeout(dlState.timer);
+        dlState.timer = null;
+      }
+      if (!dlState.running || dlState.cancelled) {
+        finishSequentialDownload();
+        return;
+      }
+      dlState.doneCount++;
+      dlState.index++;
+      dlState.timer = setTimeout(downloadNextSequential, 450);
+    }
+
+    frame.onload = advanceIframe;
+    frame.src = item.downloadUrl;
+    dlState.timer = setTimeout(advanceIframe, 1500);
+  }
+
+  function startSequentialDownload(items) {
+    if (dlState.running || !items || !items.length) { return; }
+    dlState.running = true;
+    dlState.cancelled = false;
+    dlState.queue = items.slice(0);
+    dlState.failed = [];
+    dlState.index = 0;
+    dlState.doneCount = 0;
+    dlState.xhr = null;
+    if (dlState.timer) {
+      clearTimeout(dlState.timer);
+      dlState.timer = null;
+    }
+    el('dl-note').textContent = useBlobMode
+      ? '按顺序逐个下载中，请保持当前页面打开（如浏览器提示允许多个文件下载，请点击允许）。'
+      : '已启用 iOS Safari 顺序队列模式，正逐个触发下载；也可在下方列表单独点按下载。';
+    downloadNextSequential();
+  }
+
+  function cancelSequentialDownload() {
+    if (!dlState.running) { return; }
+    dlState.cancelled = true;
+    if (dlState.timer) {
+      clearTimeout(dlState.timer);
+      dlState.timer = null;
+    }
+    if (dlState.xhr) {
+      try { dlState.xhr.abort(); } catch (e) {}
+    } else {
+      finishSequentialDownload();
+    }
+  }
+
+  // ===== Live Refresh via GET api/files =====
+  function fetchFileList(showFeedback) {
+    var btn = el('btn-refresh');
+    if (showFeedback) {
+      btn.disabled = true;
+      btn.textContent = '刷新中...';
+    }
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', 'api/files?t=' + (new Date().getTime()), true);
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4) { return; }
+      if (showFeedback) {
+        btn.disabled = false;
+        btn.textContent = '刷新列表';
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          var data = JSON.parse(xhr.responseText);
+          if (data) {
+            meta.title = data.title || meta.title;
+            meta.shareUrl = data.shareUrl || meta.shareUrl;
+            meta.totalCount = typeof data.totalCount === 'number' ? data.totalCount : meta.totalCount;
+            meta.totalSize = typeof data.totalSize === 'number' ? data.totalSize : meta.totalSize;
+            meta.hasZip = typeof data.hasZip === 'boolean' ? data.hasZip : meta.hasZip;
+            meta.canWrite = typeof data.canWrite === 'boolean' ? data.canWrite : true;
+            meta.host = data.host || meta.host;
+            if (data.folders) {
+              meta.folders = data.folders;
+            }
+            if (data.files) {
+              allFiles = normalizeList(data.files);
+            }
+            updateHeader();
+            rebuildFolderSelect();
+            updateKindTabCounts();
+            applyFilter();
+            updateResumeBar();
+            if (meta.host === 'ios7') {
+              fetchSyncedAlbums(false);
+            }
+          }
+        } catch (e) {}
+      }
+    };
+    try { xhr.send(); } catch (e) {
+      if (showFeedback) {
+        btn.disabled = false;
+        btn.textContent = '刷新列表';
+      }
+    }
+  }
+
+  // ===== Resume Viewing (Plan A localStorage + Mode 1 top bar) =====
+  function getResumeStorageKey() {
+    var pathPart = String((window.location && window.location.pathname) || '/');
+    var titlePart = String(meta.title || '');
+    return 'w11_ios7_last_view::' + pathPart + '::' + titlePart;
+  }
+
+  function readLastViewedRecord() {
+    try {
+      if (!window.localStorage || typeof window.localStorage.getItem !== 'function') {
+        return null;
+      }
+      var raw = window.localStorage.getItem(getResumeStorageKey());
+      if (!raw) { return null; }
+      var parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && parsed.name) {
+        return {
+          name: String(parsed.name),
+          fileName: String(parsed.fileName || parsed.name),
+          folder: String(parsed.folder || ''),
+          kind: String(parsed.kind || 'all'),
+          ts: Number(parsed.ts) || 0
+        };
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function saveLastViewedItem(item) {
+    if (!item || !item.name) { return; }
+    var rec = {
+      name: String(item.name),
+      fileName: String(item.fileName || item.name),
+      folder: activeFolder || '',
+      kind: activeKind || 'all',
+      ts: (new Date()).getTime()
+    };
+    lastViewedRecord = rec;
+    resumeDismissed = false;
+    try {
+      if (window.localStorage && typeof window.localStorage.setItem === 'function') {
+        window.localStorage.setItem(getResumeStorageKey(), JSON.stringify(rec));
+      }
+    } catch (e) {}
+  }
+
+  function findLastViewedFile() {
+    if (!lastViewedRecord || !lastViewedRecord.name) { return null; }
+    var i;
+    for (i = 0; i < allFiles.length; i++) {
+      var f = allFiles[i];
+      if (f.name === lastViewedRecord.name && (f.kind === 'image' || f.kind === 'video')) {
+        return f;
+      }
+    }
+    return null;
+  }
+
+  function updateResumeBar() {
+    var bar = el('resume-bar');
+    var nameEl = el('resume-name');
+    if (!bar || !nameEl) { return; }
+    if (!lastViewedRecord) {
+      lastViewedRecord = readLastViewedRecord();
+    }
+    var match = findLastViewedFile();
+    if (match && !resumeDismissed) {
+      var label = match.fileName;
+      if (match.folder && match.folder !== '.') {
+        label = match.folder + ' / ' + label;
+      }
+      nameEl.textContent = label;
+      bar.className = 'resume-bar is-visible';
+    } else {
+      bar.className = 'resume-bar';
+    }
+  }
+
+  function resumeLastViewed() {
+    if (!lastViewedRecord) {
+      lastViewedRecord = readLastViewedRecord();
+    }
+    var match = findLastViewedFile();
+    if (!match) {
+      updateResumeBar();
+      return;
+    }
+    var targetFolder = (match.folder && match.folder !== '.') ? match.folder : '';
+    if (activeFolder && activeFolder !== targetFolder) {
+      activeFolder = targetFolder;
+      if (el('folder-select')) {
+        el('folder-select').value = activeFolder;
+      }
+      updateUploadTargetLabel();
+    }
+    if (activeKind !== 'all' && activeKind !== match.kind) {
+      activeKind = 'all';
+      updateKindTabCounts();
+    }
+    applyFilter();
+    openPreviewById(match.id);
+  }
+
+  // ===== Lightbox Preview, Image Info Popover & Centered Filmstrip =====
+  function pad2(n) {
+    return n < 10 ? ('0' + n) : String(n);
+  }
+
+  function formatDateTime(ms) {
+    var n = Number(ms) || 0;
+    if (n <= 0) { return '未知'; }
+    var d = new Date(n);
+    if (isNaN(d.getTime())) { return '未知'; }
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) +
+      ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+  }
+
+  function formatDuration(sec) {
+    var total = Math.round(Number(sec) || 0);
+    if (total <= 0) { return ''; }
+    var m = Math.floor(total / 60);
+    var s = total % 60;
+    var h = Math.floor(m / 60);
+    m = m % 60;
+    if (h > 0) {
+      return h + ':' + pad2(m) + ':' + pad2(s);
+    }
+    return m + ':' + pad2(s);
+  }
+
+  function appendInfoRow(container, label, value) {
+    var row = document.createElement('div');
+    row.className = 'stage-info-row';
+    var k = document.createElement('span');
+    k.className = 'stage-info-k';
+    k.textContent = label;
+    var v = document.createElement('span');
+    v.className = 'stage-info-v';
+    v.textContent = value;
+    row.appendChild(k);
+    row.appendChild(v);
+    container.appendChild(row);
+  }
+
+  function renderStageInfo() {
+    var pop = el('stage-info-pop');
+    if (!pop) { return; }
+    pop.innerHTML = '';
+    var item = previewFiles[stagePos];
+    if (!item) { return; }
+
+    var title = document.createElement('div');
+    title.className = 'stage-info-title';
+    title.textContent = item.fileName;
+    pop.appendChild(title);
+
+    var resText = '加载中...';
+    var durationText = '';
+    if (item.kind === 'video') {
+      var videoEl = el('video-player');
+      if (videoEl && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+        resText = videoEl.videoWidth + ' × ' + videoEl.videoHeight;
+      } else {
+        resText = '未知';
+      }
+      if (videoEl && typeof videoEl.duration === 'number' && !isNaN(videoEl.duration) && isFinite(videoEl.duration)) {
+        durationText = formatDuration(videoEl.duration);
+      }
+    } else {
+      var photoEl = el('photo');
+      if (photoEl && photoEl.naturalWidth > 0 && photoEl.naturalHeight > 0) {
+        resText = photoEl.naturalWidth + ' × ' + photoEl.naturalHeight;
+      }
+    }
+
+    appendInfoRow(pop, '序号', (stagePos + 1) + ' / ' + previewFiles.length);
+    appendInfoRow(pop, '分辨率', resText);
+    if (durationText) {
+      appendInfoRow(pop, '时长', durationText);
+    }
+    appendInfoRow(pop, '大小', formatBytes(item.size));
+    appendInfoRow(pop, '目录', (item.folder && item.folder !== '.') ? item.folder : '根目录 (/)');
+    appendInfoRow(pop, '路径', item.name);
+    appendInfoRow(pop, '类型', item.mime || item.kind);
+    appendInfoRow(pop, '修改时间', formatDateTime(item.mtimeMs));
+  }
+
+  function setStageInfoOpen(open) {
+    stageInfoOpen = !!open;
+    var pop = el('stage-info-pop');
+    var btn = el('stage-info-btn');
+    if (pop) {
+      pop.className = stageInfoOpen ? 'is-open' : '';
+    }
+    if (btn) {
+      btn.className = stageInfoOpen ? 'stage-icon-btn is-active' : 'stage-icon-btn';
+      btn.setAttribute('aria-expanded', stageInfoOpen ? 'true' : 'false');
+    }
+    if (stageInfoOpen) {
+      renderStageInfo();
+    }
+  }
+
+  function renderStageStrip() {
+    var stripEl = el('stage-strip');
+    if (!stripEl) { return; }
+    stripEl.innerHTML = '';
+    if (!previewFiles.length) { return; }
+
+    var vw = window.innerWidth || (document.documentElement ? document.documentElement.clientWidth : 320);
+    var isNarrow = vw <= 600;
+    var stripW = stripEl.clientWidth || (vw - (isNarrow ? 12 : 16));
+    var curW = isNarrow ? 58 : 68;
+    var slotStep = isNarrow ? 38 : 46;
+    var radius = Math.floor(Math.floor((stripW - curW) / 2) / slotStep);
+    if (radius < 1) { radius = 1; }
+    if (radius > 8) { radius = 8; }
+
+    var offset;
+    for (offset = -radius; offset <= radius; offset++) {
+      var targetIdx = stagePos + offset;
+      if (targetIdx < 0 || targetIdx >= previewFiles.length) {
+        var spacer = document.createElement('span');
+        spacer.className = 'strip-slot is-empty';
+        spacer.setAttribute('aria-hidden', 'true');
+        stripEl.appendChild(spacer);
+      } else {
+        (function (idx, isCurrent) {
+          var target = previewFiles[idx];
+          var slotBtn = document.createElement('button');
+          slotBtn.type = 'button';
+          slotBtn.className = isCurrent ? 'strip-slot is-current' : 'strip-slot';
+          slotBtn.title = (idx + 1) + '/' + previewFiles.length;
+          slotBtn.setAttribute('aria-label', target.fileName);
+          if (target.isImage) {
+            var safeThumb = String(target.thumbUrl || target.url || '').replace(/["\\]/g, '');
+            slotBtn.style.backgroundImage = 'url("' + safeThumb + '")';
+          } else {
+            var vtag = document.createElement('span');
+            vtag.className = 'strip-video-tag';
+            vtag.textContent = '▶';
+            slotBtn.appendChild(vtag);
+          }
+          slotBtn.onclick = function (e) {
+            var ev = e || window.event;
+            if (ev && ev.stopPropagation) { ev.stopPropagation(); }
+            showStageAt(idx);
+          };
+          stripEl.appendChild(slotBtn);
+        }(targetIdx, offset === 0));
+      }
+    }
+  }
+
+  function showStageAt(idx) {
+    if (!previewFiles.length) { return; }
+    stagePos = ((idx % previewFiles.length) + previewFiles.length) % previewFiles.length;
+    var item = previewFiles[stagePos];
+    var photoEl = el('photo');
+    var videoEl = el('video-player');
+
+    if (item.kind === 'video') {
+      photoEl.style.display = 'none';
+      photoEl.src = '';
+      videoEl.style.display = 'block';
+      videoEl.src = item.url;
+    } else {
+      try { videoEl.pause(); } catch (e) {}
+      videoEl.style.display = 'none';
+      videoEl.src = '';
+      photoEl.style.display = 'block';
+      photoEl.src = item.url;
+      photoEl.alt = item.fileName;
+    }
+
+    el('stage-save').href = item.downloadUrl;
+    el('stage-save').setAttribute('download', item.fileName);
+    el('stage-index').textContent = (stagePos + 1) + '/' + previewFiles.length;
+    saveLastViewedItem(item);
+    renderStageStrip();
+    if (stageInfoOpen) {
+      renderStageInfo();
+    }
+  }
+
+  function openPreviewById(id) {
+    var idx = -1;
+    var i;
+    for (i = 0; i < previewFiles.length; i++) {
+      if (previewFiles[i].id === id) { idx = i; break; }
+    }
+    if (idx < 0) { return; }
+    setStageInfoOpen(false);
+    el('stage').style.display = 'block';
+    el('stage').className = 'clean';
+    document.body.style.overflow = 'hidden';
+    showStageAt(idx);
+  }
+
+  function closeStage() {
+    setStageInfoOpen(false);
+    var videoEl = el('video-player');
+    try { videoEl.pause(); } catch (e) {}
+    videoEl.src = '';
+    el('stage').style.display = 'none';
+    document.body.style.overflow = '';
+    updateResumeBar();
+    renderContent(true);
+  }
+
+  // ===== Copy LAN Share URL =====
+  function copyShareUrl() {
+    var url = trimStr(el('share-url-text').textContent || el('share-url-text').innerText || '');
+    var btn = el('btn-copy');
+    if (!url) { return; }
+    function markCopied() {
+      btn.textContent = '已复制 ✓';
+      setTimeout(function () { btn.textContent = '复制地址'; }, 1800);
+    }
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        navigator.clipboard.writeText(url).then(markCopied, fallbackCopy);
+        return;
+      } catch (e) {}
+    }
+    fallbackCopy();
+
+    function fallbackCopy() {
+      var ta = document.createElement('textarea');
+      ta.value = url;
+      ta.setAttribute('readonly', 'readonly');
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      try { ta.setSelectionRange(0, url.length); } catch (e) {}
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) {}
+      document.body.removeChild(ta);
+      if (ok) {
+        markCopied();
+      } else {
+        btn.textContent = '请手动复制';
+        setTimeout(function () { btn.textContent = '复制地址'; }, 1800);
+      }
+    }
+  }
+
+  // ===== Event Bindings =====
+  el('btn-copy').onclick = copyShareUrl;
+  el('btn-download-all').onclick = function () {
+    startSequentialDownload(shownFiles);
+  };
+  el('btn-dl-cancel').onclick = cancelSequentialDownload;
+  el('btn-dl-retry').onclick = function () {
+    if (dlState.failed.length > 0) {
+      startSequentialDownload(dlState.failed.slice(0));
+    }
+  };
+  el('btn-dl-close').onclick = function () {
+    el('dl-panel').className = 'dl-panel';
+  };
+
+  var fileInput = el('file-input');
+  var folderInput = el('folder-input');
+  el('btn-upload').onclick = function () {
+    if (upState.running || albumPushState.running) { return; }
+    try { fileInput.value = ''; } catch (e) {}
+    fileInput.click();
+  };
+  el('btn-upload-folder').onclick = function () {
+    if (upState.running || albumPushState.running) { return; }
+    if (isIosDevice && meta.host !== 'ios7') {
+      openAlbumPicker();
+      return;
+    }
+    try { folderInput.value = ''; } catch (e) {}
+    folderInput.click();
+  };
+  fileInput.onchange = function () {
+    if (fileInput.files && fileInput.files.length) {
+      startUploadFiles(fileInput.files);
+    }
+  };
+  folderInput.onchange = function () {
+    if (folderInput.files && folderInput.files.length) {
+      startUploadFiles(folderInput.files);
+    }
+  };
+  el('btn-up-cancel').onclick = function () {
+    if (albumPushState.running) {
+      cancelAlbumPush();
+    } else {
+      cancelUploadQueue();
+    }
+  };
+  el('btn-up-close').onclick = function () {
+    clearImportPollTimer();
+    el('up-panel').className = 'dl-panel is-upload';
+  };
+  el('btn-album-retry').onclick = loadLocalIpadAlbums;
+  el('btn-album-fallback').onclick = function () {
+    closeAlbumPicker();
+    try { fileInput.value = ''; } catch (e) {}
+    fileInput.click();
+  };
+  el('btn-album-start').onclick = startSelectedAlbumPush;
+  el('btn-album-close').onclick = closeAlbumPicker;
+  el('album-picker').onclick = function (e) {
+    var ev = e || window.event;
+    if (ev && ev.target === el('album-picker')) {
+      closeAlbumPicker();
+    }
+  };
+  el('btn-synced-albums').onclick = openSyncedAlbumsModal;
+  el('btn-synced-refresh').onclick = function () {
+    fetchSyncedAlbums(true);
+  };
+  el('btn-synced-close').onclick = closeSyncedAlbumsModal;
+  el('synced-albums-modal').onclick = function (e) {
+    var ev = e || window.event;
+    if (ev && ev.target === el('synced-albums-modal')) {
+      closeSyncedAlbumsModal();
+    }
+  };
+
+  function collectDroppedEntries(items, onDone) {
+    var collected = [];
+    var pending = 0;
+    var finished = false;
+
+    function maybeFinish() {
+      if (!finished && pending === 0) {
+        finished = true;
+        onDone(collected);
+      }
+    }
+
+    function visitEntry(entry, relDir) {
+      if (!entry) { return; }
+      if (entry.isFile && typeof entry.file === 'function') {
+        pending++;
+        entry.file(function (fileObj) {
+          if (fileObj) {
+            collected.push({
+              file: fileObj,
+              name: entry.name || fileObj.name || 'upload.bin',
+              relFolder: relDir
+            });
+          }
+          pending--;
+          maybeFinish();
+        }, function () {
+          pending--;
+          maybeFinish();
+        });
+      } else if (entry.isDirectory && typeof entry.createReader === 'function') {
+        var nextDir = joinRelFolder(relDir, entry.name || '');
+        var reader = entry.createReader();
+        pending++;
+        function readBatch() {
+          reader.readEntries(function (batch) {
+            if (!batch || !batch.length) {
+              pending--;
+              maybeFinish();
+              return;
+            }
+            var bi;
+            for (bi = 0; bi < batch.length; bi++) {
+              visitEntry(batch[bi], nextDir);
+            }
+            readBatch();
+          }, function () {
+            pending--;
+            maybeFinish();
+          });
+        }
+        readBatch();
+      }
+    }
+
+    var rootEntries = [];
+    var i;
+    for (i = 0; i < items.length; i++) {
+      var item = items[i];
+      if (item && typeof item.webkitGetAsEntry === 'function') {
+        var ent = item.webkitGetAsEntry();
+        if (ent) { rootEntries.push(ent); }
+      }
+    }
+    if (!rootEntries.length) {
+      onDone(null);
+      return;
+    }
+    for (i = 0; i < rootEntries.length; i++) {
+      visitEntry(rootEntries[i], '');
+    }
+    maybeFinish();
+  }
+
+  var heroCard = el('hero-card');
+  var dropZone = el('drop-zone');
+  function stopDragEvent(e) {
+    var ev = e || window.event;
+    if (ev.preventDefault) { ev.preventDefault(); }
+    if (ev.stopPropagation) { ev.stopPropagation(); }
+    return false;
+  }
+  document.ondragover = function (e) {
+    stopDragEvent(e);
+    if (isLocalControlPage || meta.canWrite === false) { return false; }
+    heroCard.className = 'hero is-dragover';
+    dropZone.className = 'drop-zone is-active';
+  };
+  document.ondragleave = function (e) {
+    var ev = e || window.event;
+    if (!ev.relatedTarget) {
+      heroCard.className = 'hero';
+      dropZone.className = 'drop-zone';
+    }
+  };
+  document.ondrop = function (e) {
+    var ev = e || window.event;
+    stopDragEvent(ev);
+    heroCard.className = 'hero';
+    dropZone.className = 'drop-zone';
+    if (isLocalControlPage || meta.canWrite === false) { return false; }
+    var dt = ev.dataTransfer;
+    if (dt && dt.items && dt.items.length && typeof dt.items[0].webkitGetAsEntry === 'function') {
+      collectDroppedEntries(dt.items, function (entries) {
+        if (entries && entries.length) {
+          startUploadEntries(entries);
+        } else if (dt.files && dt.files.length) {
+          startUploadFiles(dt.files);
+        }
+      });
+      return false;
+    }
+    if (dt && dt.files && dt.files.length) {
+      startUploadFiles(dt.files);
+    }
+    return false;
+  };
+
+  el('btn-refresh').onclick = function () {
+    fetchFileList(true);
+  };
+  el('btn-resume-open').onclick = resumeLastViewed;
+  el('btn-resume-dismiss').onclick = function () {
+    resumeDismissed = true;
+    updateResumeBar();
+  };
+  el('btn-more').onclick = function () {
+    renderContent(false);
+  };
+  el('folder-select').onchange = function () {
+    activeFolder = el('folder-select').value || '';
+    updateUploadTargetLabel();
+    applyFilter();
+  };
+  el('view-grid').onclick = function () { setViewMode('grid'); };
+  el('view-list').onclick = function () { setViewMode('list'); };
+
+  var kindButtons = el('kind-tabs').getElementsByTagName('button');
+  var kb;
+  for (kb = 0; kb < kindButtons.length; kb++) {
+    (function (btn) {
+      btn.onclick = function () {
+        activeKind = btn.getAttribute('data-kind') || 'all';
+        updateKindTabCounts();
+        applyFilter();
+      };
+    }(kindButtons[kb]));
+  }
+
+  el('stage-close').onclick = closeStage;
+  el('stage-info-btn').onclick = function (e) {
+    var ev = e || window.event;
+    if (ev && ev.stopPropagation) { ev.stopPropagation(); }
+    setStageInfoOpen(!stageInfoOpen);
+  };
+  el('stage-info-pop').onclick = function (e) {
+    var ev = e || window.event;
+    if (ev && ev.stopPropagation) { ev.stopPropagation(); }
+  };
+  el('stage-del').onclick = function () {
+    if (previewFiles[stagePos]) {
+      requestDeleteFile(previewFiles[stagePos], true);
+    }
+  };
+  el('photo').onload = function () {
+    if (stageInfoOpen) {
+      renderStageInfo();
+    }
+  };
+  el('video-player').onloadedmetadata = function () {
+    if (stageInfoOpen) {
+      renderStageInfo();
+    }
+  };
+
+  var screenEl = el('screen');
+  screenEl.onclick = function (e) {
+    var ev = e || window.event;
+    if (ev && ev.target && ev.target.id === 'video-player') { return; }
+    var st = el('stage');
+    var rect = screenEl.getBoundingClientRect ? screenEl.getBoundingClientRect() : null;
+    var w = rect ? rect.width : (screenEl.clientWidth || window.innerWidth || 1);
+    var x = rect && typeof ev.clientX === 'number' ? (ev.clientX - rect.left) : (w / 2);
+
+    if (x < w * 0.3) {
+      showStageAt(stagePos - 1);
+      return;
+    }
+    if (x > w * 0.7) {
+      showStageAt(stagePos + 1);
+      return;
+    }
+
+    if (st.className === 'clean') {
+      st.className = '';
+      renderStageStrip();
+    } else {
+      setStageInfoOpen(false);
+      st.className = 'clean';
+    }
+  };
+
+  document.onkeydown = function (e) {
+    var ev = e || window.event;
+    var code = ev.keyCode || ev.which;
+    if (code === 27 && el('album-picker').className.indexOf('is-open') >= 0) {
+      closeAlbumPicker();
+      return;
+    }
+    if (code === 27 && el('synced-albums-modal').className.indexOf('is-open') >= 0) {
+      closeSyncedAlbumsModal();
+      return;
+    }
+    if (el('stage').style.display !== 'block') { return; }
+    if (code === 27) { closeStage(); }
+    if (code === 37) { showStageAt(stagePos - 1); }
+    if (code === 39) { showStageAt(stagePos + 1); }
+  };
+
+  // ===== Viewport Orientation & First-Image Screen Ratio =====
+  function detectIsPortrait() {
+    if (typeof window.orientation === 'number') {
+      return Math.abs(window.orientation) !== 90;
+    }
+    var w = window.innerWidth || (document.documentElement ? document.documentElement.clientWidth : 0);
+    var h = window.innerHeight || (document.documentElement ? document.documentElement.clientHeight : 0);
+    return h > w;
+  }
+
+  function getScreenRatioPair() {
+    var sw = (window.screen && window.screen.width) ? window.screen.width : (window.innerWidth || 4);
+    var sh = (window.screen && window.screen.height) ? window.screen.height : (window.innerHeight || 3);
+    if (sw <= 0 || sh <= 0) {
+      sw = 4;
+      sh = 3;
+    }
+    var longSide = sw >= sh ? sw : sh;
+    var shortSide = sw >= sh ? sh : sw;
+    var ratio = longSide / shortSide;
+    if (ratio < 1.0) { ratio = 1.0; }
+    if (ratio > 2.2) { ratio = 2.2; }
+    return { longToShort: ratio, shortToLong: 1 / ratio };
+  }
+
+  function applyTileFrameRatio() {
+    var pair = getScreenRatioPair();
+    var isPortraitFrame = firstImageOrientation ? (firstImageOrientation === 'portrait') : detectIsPortrait();
+    var pct = (isPortraitFrame ? pair.longToShort : pair.shortToLong) * 100;
+    var pctText = pct.toFixed(4) + '%';
+    var badgeTop = Math.max(18, Math.round(pct * 0.42));
+    var cssText = '.tile-ratio{padding-top:' + pctText + '} .tile-file-badge{padding-top:' + String(badgeTop) + '%}';
+    var styleEl = el('tile-ratio-style');
+    if (!styleEl) {
+      styleEl = document.createElement('style');
+      styleEl.id = 'tile-ratio-style';
+      styleEl.type = 'text/css';
+      var head = document.getElementsByTagName('head')[0] || document.documentElement;
+      head.appendChild(styleEl);
+    }
+    if (styleEl.styleSheet) {
+      styleEl.styleSheet.cssText = cssText;
+    } else {
+      styleEl.textContent = cssText;
+    }
+  }
+
+  function syncTileFrameFromFirstImage() {
+    var firstImg = null;
+    var i;
+    for (i = 0; i < shownFiles.length; i++) {
+      if (shownFiles[i].isImage) {
+        firstImg = shownFiles[i];
+        break;
+      }
+    }
+    if (!firstImg) {
+      firstImageProbeSeq++;
+      firstImageOrientation = '';
+      applyTileFrameRatio();
+      return;
+    }
+    if (imageRatioCache[firstImg.id]) {
+      firstImageProbeSeq++;
+      firstImageOrientation = imageRatioCache[firstImg.id];
+      applyTileFrameRatio();
+      return;
+    }
+    var seq = ++firstImageProbeSeq;
+    applyTileFrameRatio();
+    var probe = new Image();
+    probe.onload = function () {
+      var orient = (probe.naturalHeight > probe.naturalWidth) ? 'portrait' : 'landscape';
+      imageRatioCache[firstImg.id] = orient;
+      if (seq === firstImageProbeSeq) {
+        firstImageOrientation = orient;
+        applyTileFrameRatio();
+      }
+    };
+    probe.src = firstImg.thumbUrl || firstImg.url;
+  }
+
+  function syncViewportClasses() {
+    if (document.body) {
+      document.body.className = detectIsPortrait() ? 'is-portrait' : 'is-landscape';
+    }
+    applyTileFrameRatio();
+    if (el('stage') && el('stage').style.display === 'block' && el('stage').className !== 'clean') {
+      renderStageStrip();
+    }
+  }
+
+  syncViewportClasses();
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('orientationchange', function () {
+      syncViewportClasses();
+      setTimeout(syncViewportClasses, 150);
+    }, false);
+    window.addEventListener('resize', syncViewportClasses, false);
+    window.addEventListener('pagehide', function () {
+      if (el('stage') && el('stage').style.display === 'block' && previewFiles[stagePos]) {
+        saveLastViewedItem(previewFiles[stagePos]);
+      }
+    }, false);
+  }
+
+  // ===== Bootstrap =====
+  var initialMeta = readJsonFromTextarea('tpl-meta', null);
+  var initialList = readJsonFromTextarea('tpl-list', null);
+
+  if (initialMeta && typeof initialMeta === 'object') {
+    meta.title = initialMeta.title || '';
+    meta.shareUrl = initialMeta.shareUrl || '';
+    meta.totalCount = Number(initialMeta.totalCount) || 0;
+    meta.totalSize = Number(initialMeta.totalSize) || 0;
+    meta.hasZip = !!initialMeta.hasZip;
+    meta.canWrite = typeof initialMeta.canWrite === 'boolean' ? initialMeta.canWrite : true;
+    meta.host = initialMeta.host || '';
+    meta.folders = initialMeta.folders || [];
+  }
+
+  lastViewedRecord = readLastViewedRecord();
+
+  if (initialList) {
+    allFiles = normalizeList(initialList);
+    var imgCount = 0;
+    var j;
+    for (j = 0; j < allFiles.length; j++) {
+      if (allFiles[j].isImage) { imgCount++; }
+    }
+    if (allFiles.length > 0 && imgCount === 0) {
+      viewMode = 'list';
+      el('view-grid').className = 'view-btn first';
+      el('view-list').className = 'view-btn last is-active';
+    }
+    updateHeader();
+    rebuildFolderSelect();
+    updateKindTabCounts();
+    applyFilter();
+    updateResumeBar();
+    if (meta.host === 'ios7') {
+      fetchSyncedAlbums(false);
+    }
+  } else {
+    updateHeader();
+    updateKindTabCounts();
+    applyFilter();
+    updateResumeBar();
+    fetchFileList(false);
+  }
+}());
+</script>
+</body>
+</html>

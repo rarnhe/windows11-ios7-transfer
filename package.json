@@ -1,0 +1,48 @@
+{
+  "name": "windows11-ios7-transfer",
+  "version": "1.0.0",
+  "description": "Hexagonal Windows 11 & jailbroken iOS 7 LAN folder and photo read/write transfer",
+  "type": "module",
+  "main": "src/host/node.ts",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "build": "node build.ts",
+    "build:ios7": "node script/build-ios7.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node tests/report.ts",
+    "start": "node src/host/node.ts",
+    "control": "node src/host/node.ts",
+    "sync": "node src/host/node.ts sync",
+    "pair": "node src/host/node.ts pair"
+  },
+  "keywords": [
+    "ios7",
+    "windows11",
+    "wsh",
+    "javascriptcore",
+    "lan-transfer"
+  ],
+  "dependencies": {
+    "qrcode": "^1.5.4",
+    "sharp": "^0.35.6",
+    "ssh2": "^2.0.0",
+    "yauzl": "^3.4.0",
+    "yazl": "^3.3.1"
+  },
+  "private": true,
+  "devDependencies": {
+    "@babel/core": "^7.29.7",
+    "@babel/plugin-transform-member-expression-literals": "^7.22.5",
+    "@babel/plugin-transform-property-literals": "^7.29.7",
+    "@babel/plugin-transform-reserved-words": "^7.29.7",
+    "@babel/preset-env": "^7.29.7",
+    "@types/babel__core": "^7.20.5",
+    "@types/node": "^26.6.12",
+    "@types/ssh2": "^1.15.6",
+    "acorn": "^8.19.2",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3"
+  }
+}
